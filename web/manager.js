@@ -21,7 +21,7 @@
     openclaw: "OpenClaw",
   };
   const navSections = {
-    "Start": ["Overview", "Settings", "Setup"],
+    "Start": ["Overview", "Settings", "Product settings", "Setup"],
     "Inventory": ["Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
     "Operations": ["Activity", "Vault"],
@@ -2836,7 +2836,7 @@
       kind = $("product").value,
       q = $("query").value.toLowerCase().trim();
     const out = $("content");
-    if (tab === "Settings" && out.dataset.settingsActive === "true" && out.firstChild) return;
+    if (["Settings", "Product settings"].includes(tab) && out.dataset.settingsActive === tab && out.firstChild) return;
     delete out.dataset.settingsActive;
     if (policyDraft?.target !== (machineInspection || null)) policyDraft = null;
     const active = document.activeElement;
@@ -2875,8 +2875,8 @@
     $("finding").hidden = tab !== "Overview";
     $("outcome").hidden = tab !== "Activity";
     $("group").disabled = !available.fleet;
-    $("filters").hidden = ["Setup", "Vault", "Settings"].includes(tab) || !!agentInspection || !!machineInspection;
-    $("tools").hidden = ["Setup", "Storage", "Vault", "Settings"].includes(tab);
+    $("filters").hidden = ["Setup", "Vault", "Settings", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
+    $("tools").hidden = ["Setup", "Storage", "Vault", "Settings", "Product settings"].includes(tab);
     $("time").hidden = ["Vault", "Containers"].includes(tab);
     $("notice").hidden = ["Storage", "Vault", "Containers"].includes(tab);
     out.hidden = ["Storage", "Vault", "Containers"].includes(tab);
@@ -2912,9 +2912,15 @@
       renderSoftware(out, {group, host, kind, q});
       return;
     }
+    if (tab === "Product settings") {
+      $("scope").textContent = "Host-granted configuration";
+      out.dataset.settingsActive = tab;
+      window.ManagerProductSettings.render(out, { api, fleet, names });
+      return;
+    }
     if (tab === "Settings") {
       $("scope").textContent = "Configuration";
-      out.dataset.settingsActive = "true";
+      out.dataset.settingsActive = tab;
       settingsDirty = window.ManagerSettings.render(out, { api, el, text, box, btn });
       return;
     }

@@ -413,6 +413,37 @@ impl Machine {
         Ok(reply.result)
     }
 
+    pub(crate) async fn product_config(
+        &self,
+        paths: &ManagerPaths,
+        access: Access<'_>,
+        product: crate::product_settings::Product,
+        request: crate::node::product_config::Operation,
+    ) -> Result<crate::node::product_config::Outcome> {
+        use crate::node::product_config::{Operation, Reply};
+        if matches!(request, Operation::Apply { .. }) {
+            self.admit_effect(access)?;
+        }
+        let bytes = self
+            .exchange(
+                paths,
+                access,
+                Request::ProductConfig {
+                    node: self.id.clone(),
+                    product,
+                    request: request.clone(),
+                },
+                Duration::from_secs(20),
+            )
+            .await?;
+        let reply: Reply = serde_json::from_slice(&bytes)?;
+        ensure!(
+            reply.valid_for(&self.id, product, &request),
+            "invalid product settings reply"
+        );
+        Ok(reply.result)
+    }
+
     pub(crate) async fn remote_install(
         &self,
         paths: &ManagerPaths,

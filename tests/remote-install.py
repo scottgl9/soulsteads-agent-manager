@@ -86,6 +86,32 @@ LogLevel ERROR
     empty = run('/usr/bin/ssh', '-F', base / 'ssh_config', '-T', 'fixture', 'soulsteads-manager-node', input='{"op":"inventory","node":"remote"}\n', check=False)
     if empty.returncode: raise RuntimeError('empty inventory failed: ' + empty.stderr)
     assert json.loads(empty.stdout)['resources'] == []
+    # Product settings use an independently granted file over the same restricted helper.
+    router = write('router.yaml', '# retained\nbind: 127.0.0.1\nport: 8080\nroutes: []\naliases: {}\nrefresh_seconds: 60\nsecret: synthetic-secret\n')
+    changes = write('changes.json', json.dumps([{'field':'refresh_seconds','value':{'kind':'integer','value':90}}]))
+    grant = "id='remote'\n[product_config.router]\n" + f"path='{router}'\ninspect=true\nedit=true\n"
+    policy.write_text(grant)
+    def settings(*operation, check=True):
+        return run(manager, 'product-settings', base, 'remote', 'router', *operation, check=check)
+    observed = settings('inspect').stdout
+    assert 'synthetic-secret' not in observed and str(router) not in observed
+    revision = json.loads(observed)['revision']
+    reviewed = json.loads(settings('preview', revision, changes).stdout)['review']
+    router.write_text(router.read_text() + '# external\n')
+    assert settings('apply', reviewed, changes, check=False).returncode != 0
+    revision = json.loads(settings('inspect').stdout)['revision']
+    reviewed = json.loads(settings('preview', revision, changes).stdout)['review']
+    settings_audit = base / 'product-settings-audit.jsonl'
+    settings_audit.unlink()
+    settings_audit.symlink_to(base / 'missing-audit')
+    assert settings('apply', reviewed, changes, check=False).returncode != 0
+    assert 'refresh_seconds: 60' in router.read_text()
+    settings_audit.unlink()
+    assert json.loads(settings('apply', reviewed, changes).stdout)['type'] == 'applied'
+    assert 'refresh_seconds: 90' in router.read_text() and 'synthetic-secret' in router.read_text()
+    assert settings('apply', reviewed, changes, check=False).returncode != 0
+    assert any(e['outcome'] == 'applied' for e in json.loads(run(manager, 'product-settings-audit', base).stdout))
+    print('Restricted SSH product settings review, stale refusal, audit and apply passed.')
     policy.write_text(policy_text(installed, False))
     def cli(product, *operation, check=True):
         return run(manager, 'remote-install', base, 'remote', product, *operation, check=check)
@@ -126,7 +152,7 @@ LogLevel ERROR
         assert (board_root / 'soulsteads-agent-workboard-v0.5.0' / 'install-receipt.json').is_file()
         print('Pinned Workboard legacy SSH installation and receipt passed.')
     if os.environ.get('CHROMIUM') and os.environ.get('NODE_PATH'):
-        policy.write_text(policy_text(installed_web, True))
+        policy.write_text(policy_text(installed_web, True) + f"\n[product_config.router]\npath='{router}'\ninspect=true\nedit=true\n")
         manager_port = port()
         console = subprocess.Popen([str(manager),'serve',str(base),'--port',str(manager_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         children.append(console)
@@ -139,7 +165,7 @@ LogLevel ERROR
             result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-install-browser.cjs')), origin, key, str(installed_web / 'soulsteads-agent-messaging-v0.7.0')], env=browser_env, text=True, capture_output=True, timeout=90)
         finally:
             shutil.rmtree(browser_tmp)
-        if result.returncode: raise RuntimeError(result.stderr)
+        if result.returncode: raise RuntimeError(result.stdout + result.stderr)
         print(result.stdout.strip())
         assert (installed_web / 'soulsteads-agent-messaging-v0.7.0' / 'install-receipt.json').is_file()
         audit = json.loads(run(manager, 'remote-install-audit', base).stdout)
@@ -160,7 +186,7 @@ LogLevel ERROR
             result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-vault-install.cjs')), origin, str(base / 'client')], env=browser_env, text=True, capture_output=True, timeout=120)
         finally:
             shutil.rmtree(browser_tmp)
-        if result.returncode: raise RuntimeError(result.stderr)
+        if result.returncode: raise RuntimeError(result.stdout + result.stderr)
         print(result.stdout.strip())
         assert (installed_vault / 'soulsteads-agent-messaging-v0.7.0' / 'install-receipt.json').is_file()
         assert not list(base.glob('.vault-ssh-*'))

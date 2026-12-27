@@ -1,6 +1,7 @@
 mod app_login;
 mod containers;
 mod hermes_skillstore_plugin;
+mod product_config;
 mod skillstore_backup;
 use crate::{
     disk::{MachineReport, Sample, Store as StorageStore},
@@ -49,6 +50,8 @@ struct Manager {
     discovery_readers: Semaphore,
     install_readers: Arc<Semaphore>,
     native_reviews: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, PendingNativeReview>>,
+    product_reviews:
+        std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_config::Pending>>,
     backup: skillstore_backup::BackupState,
     plugin_reviews: hermes_skillstore_plugin::Reviews,
     journal: std::sync::Mutex<crate::journal::Journal>,
@@ -879,6 +882,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             || path.starts_with("/api/skillstore-backup/")
             || path.starts_with("/api/messaging-install/")
             || path.starts_with("/api/native-install/")
+            || path.starts_with("/api/product-config/")
             || path.starts_with("/api/containers/")
             || path.starts_with("/api/app-login/")
             || path == "/api/machine-enrollments"
@@ -1453,6 +1457,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         discovery_readers: Semaphore::new(2),
         install_readers: Arc::new(Semaphore::new(2)),
         native_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
+        product_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         backup: skillstore_backup::BackupState::new(),
         plugin_reviews: hermes_skillstore_plugin::Reviews::default(),
     });
@@ -1523,6 +1528,15 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
                 (
                     [("content-type", "text/javascript; charset=utf-8")],
                     include_str!("../web/software.js"),
+                )
+            }),
+        )
+        .route(
+            "/product-settings.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/product-settings.js"),
                 )
             }),
         )
@@ -1701,6 +1715,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/history", get(history))
         .merge(vault_api)
         .merge(enrollment_api)
+        .merge(product_config::routes())
         .merge(containers::routes())
         .merge(skillstore_backup::routes())
         .merge(hermes_skillstore_plugin::routes())

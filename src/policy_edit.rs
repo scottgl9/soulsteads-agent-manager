@@ -197,6 +197,61 @@ impl RetainedPolicy {
         Self::open(path, effect.then_some(true))
     }
 
+    /// Non-secret physical binding for review revisions; no file content is exposed.
+    pub(crate) fn revision_identity(&self) -> String {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}:{}:{}",
+            self.stat.st_dev,
+            self.stat.st_ino,
+            self.stat.st_uid,
+            self.stat.st_mode,
+            self.stat.st_size,
+            self.stat.st_ctime,
+            self.stat.st_ctime_nsec,
+            self.stat.st_mtime,
+            self.stat.st_mtime_nsec
+        )
+    }
+
+    /// Atomically replace this retained private file after a final authority recheck.
+    /// A failure after rename is uncertain and must not be automatically replayed.
+    pub(crate) fn replace(&self, text: &str, authorize: impl FnOnce() -> Result<()>) -> Result<()> {
+        use rustix::fs::renameat;
+        use std::io::Write;
+        ensure!(
+            text.len() <= MAX_POLICY as usize,
+            "replacement is too large"
+        );
+        let location = Location::physical(&self.path, true)?;
+        let temporary = OsString::from(format!(".manager-settings-{}", Uuid::new_v4()));
+        let fd = openat(
+            &location.dir,
+            &temporary,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(self.stat.st_mode & 0o700),
+        )?;
+        let result = (|| -> Result<()> {
+            let mut staged = File::from(fd);
+            fchmod(&staged, Mode::from_raw_mode(self.stat.st_mode & 0o700))?;
+            staged.write_all(text.as_bytes())?;
+            staged.sync_all()?;
+            self.recheck()?;
+            authorize()?;
+            ensure!(
+                unchanged(
+                    &self.stat,
+                    &statat(&location.dir, &location.name, AtFlags::SYMLINK_NOFOLLOW)?
+                ),
+                "settings changed during review"
+            );
+            renameat(&location.dir, &temporary, &location.dir, &location.name)?;
+            fsync(&location.dir)?;
+            Ok(())
+        })();
+        let _ = unlinkat(&location.dir, &temporary, AtFlags::empty());
+        result
+    }
+
     pub(crate) fn recheck(&self) -> Result<()> {
         let active = Location::physical(&self.path, true)?;
         ensure!(

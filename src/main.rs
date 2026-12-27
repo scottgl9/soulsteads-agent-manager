@@ -15,6 +15,8 @@ mod owner;
 mod pairing;
 mod paths;
 mod policy_edit;
+mod product_config;
+mod product_config_audit;
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/strict_json.rs"]
@@ -46,6 +48,16 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Inspect and review host-granted product settings.
+    ProductSettings {
+        root: PathBuf,
+        node: String,
+        product: product_settings::Product,
+        #[command(subcommand)]
+        operation: ProductSettingsCommand,
+    },
+    /// Show recent product settings audit records.
+    ProductSettingsAudit { root: PathBuf },
     /// Print copyable, non-executing steps for a new restricted remote helper.
     RemoteNodePlan {
         #[command(flatten)]
@@ -198,6 +210,12 @@ enum Command {
     },
 }
 #[derive(Subcommand)]
+enum ProductSettingsCommand {
+    Inspect,
+    Preview { revision: String, changes: PathBuf },
+    Apply { review: String, changes: PathBuf },
+}
+#[derive(Subcommand)]
 enum RemoteInstallCommand {
     /// Read host grant and staged archive status without installation.
     Status,
@@ -215,6 +233,96 @@ enum RemoteInstallCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::ProductSettingsAudit { root } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&product_config_audit::read(&root.canonicalize()?)?)?
+            );
+        }
+        Command::ProductSettings {
+            root,
+            node,
+            product,
+            operation,
+        } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            owner::private_root(paths.state())?;
+            let fleet = transport::Fleet::load(&paths)?;
+            let machine = fleet
+                .machine
+                .iter()
+                .find(|m| m.id == node)
+                .ok_or_else(|| anyhow::anyhow!("unknown machine"))?;
+            ensure!(
+                machine.vault_ssh.is_none(),
+                "Vault-backed SSH requires an unlocked browser session; use Product settings in the web console"
+            );
+            let read_changes = |path: PathBuf| -> Result<Vec<product_settings::Change>> {
+                let text = settings::read_private(&path)?;
+                ensure!(text.len() <= 16 * 1024, "changes file exceeds size limit");
+                Ok(serde_json::from_str(&text)?)
+            };
+            let operation = match operation {
+                ProductSettingsCommand::Inspect => node::product_config::Operation::Inspect,
+                ProductSettingsCommand::Preview { revision, changes } => {
+                    node::product_config::Operation::Preview {
+                        revision,
+                        changes: read_changes(changes)?,
+                    }
+                }
+                ProductSettingsCommand::Apply { review, changes } => {
+                    node::product_config::Operation::Apply {
+                        review,
+                        changes: read_changes(changes)?,
+                    }
+                }
+            };
+            let audit = if let node::product_config::Operation::Apply { review, .. } = &operation {
+                let attempt = uuid::Uuid::new_v4();
+                product_config_audit::record(
+                    paths.state(),
+                    attempt,
+                    &node,
+                    product,
+                    review,
+                    "cli",
+                    "requested",
+                )?;
+                Some((attempt, review.clone()))
+            } else {
+                None
+            };
+            let vault = vault::Vault::configured(&paths)?;
+            let result = machine
+                .product_config(&paths, vault::Access::new(&vault, None), product, operation)
+                .await;
+            if let Some((attempt, review)) = audit {
+                let outcome =
+                    if matches!(&result, Ok(node::product_config::Outcome::Applied { .. })) {
+                        "applied"
+                    } else {
+                        "unconfirmed"
+                    };
+                product_config_audit::record(
+                    paths.state(),
+                    attempt,
+                    &node,
+                    product,
+                    &review,
+                    "cli",
+                    outcome,
+                )
+                .map_err(|_| {
+                    anyhow::anyhow!("audit completion failed; inspect host state before retrying")
+                })?;
+                if outcome == "unconfirmed" {
+                    anyhow::bail!(
+                        "settings outcome is unconfirmed; inspect host state before retrying"
+                    );
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&result?)?);
+        }
         Command::RemoteNodePlan { input } => {
             println!("{}", pairing::plan(&input)?.text);
         }
@@ -504,7 +612,12 @@ async fn main() -> Result<()> {
             let request =
                 serde_json::from_slice(&bytes).map_err(|_| anyhow::anyhow!("invalid request"))?;
             ensure!(
-                bytes.len() <= 4096 || matches!(request, node::Request::SkillstoreBackup { .. }),
+                bytes.len() <= 4096
+                    || matches!(
+                        request,
+                        node::Request::SkillstoreBackup { .. }
+                            | node::Request::ProductConfig { .. }
+                    ),
                 "request too large"
             );
             let json = match request {
@@ -530,6 +643,13 @@ async fn main() -> Result<()> {
                 node::Request::WorkboardInstall { node, request } => {
                     serde_json::to_string(&node::workboard_install::run(&config, &node, request)?)?
                 }
+                node::Request::ProductConfig {
+                    node,
+                    product,
+                    request,
+                } => serde_json::to_string(&node::product_config::run(
+                    &config, &node, product, request,
+                )?)?,
                 node::Request::RemoteInstall {
                     node,
                     product,
