@@ -1,0 +1,44 @@
+"use strict";
+// Invoked by messaging-settings-live.py against disposable loopback services.
+const assert = require('node:assert/strict');
+const { chromium } = require('playwright');
+const [origin, key] = process.argv.slice(2);
+(async () => {
+  const browser = await chromium.launch({executablePath:process.env.CHROMIUM, chromiumSandbox:process.env.CHROMIUM_NO_SANDBOX !== '1'});
+  try {
+    const page = await browser.newPage({viewport:{width:390,height:820}}); page.setDefaultTimeout(20000);
+    await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const errors=[]; page.on('pageerror', error=>errors.push(error.message));
+    const button = name => page.getByRole('button',{name,exact:true});
+    await page.goto(origin);
+    await page.getByLabel('Private setup key').fill(key);
+    await page.getByLabel('Username',{exact:true}).fill('fixture-owner');
+    await page.getByLabel('Password',{exact:true}).fill('disposable messaging settings password');
+    await button('Create account').click(); await page.getByRole('heading',{name:'Sign in',exact:true}).waitFor();
+    await page.waitForTimeout(600);
+    await page.getByLabel('Username',{exact:true}).fill('fixture-owner');
+    await page.getByLabel('Password',{exact:true}).fill('disposable messaging settings password');
+    await button('Sign in').click(); await page.locator('#shell').waitFor({state:'visible'});
+    await button('Menu').click(); await button('Product settings').click();
+    await page.getByLabel('Settings machine',{exact:true}).selectOption('remote');
+    await page.getByLabel('Settings product',{exact:true}).selectOption('gateway');
+    await button('Inspect').click();
+    await page.getByText('This product has no managed fields. Use its native setup for other settings.',{exact:true}).waitFor();
+    assert.equal(await page.locator('.ss-storage').count(),0);
+    await page.getByLabel('Settings product',{exact:true}).selectOption('messaging');
+    await button('Inspect').click();
+    await page.getByText('The available settings have changed',{exact:true}).waitFor();
+    assert.equal((await page.locator('body').innerText()).includes('synthetic-private-token'),false);
+    assert.equal((await page.locator('body').innerText()).includes('VERY_PRIVATE_REFERENCE'),false);
+    await button('Review new local copy').click();
+    await page.getByRole('heading',{name:'Replace the local settings copy',exact:true}).waitFor();
+    await button('Confirm changes').click();
+    await page.getByText(/Settings saved.*using SQLite/).waitFor();
+    const input=page.getByLabel('dev · Message cooldown (seconds) (restart required)',{exact:true});
+    await input.fill('17'); await button('Review changes').click();
+    await page.getByText(/dev · Message cooldown \(seconds\): 9 → 17/).waitFor();
+    await button('Confirm and apply').click(); await page.getByText(/Applied. Restart/).waitFor();
+    assert.deepEqual(errors,[]);
+    console.log('Mobile browser: empty Gateway, changed-field recovery and private Messaging edit passed.');
+  } finally { await browser.close(); }
+})().catch(error=>{console.error(error);process.exit(1)});

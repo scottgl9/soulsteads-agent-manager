@@ -47,7 +47,7 @@ class CollectorTests(unittest.TestCase):
         vendor = ROOT / "vendor"
         manifest_path = vendor / "soulsteads-platform/components.json"
         manifest = json.loads(manifest_path.read_bytes())
-        self.assertEqual(manifest["source_commit"], "b3ed26d752e6d33c8430f09cf9478050fd00a26b")
+        self.assertEqual(manifest["source_commit"], "3bf702e7200d94a28a3cb7e5c9d8b16c093a64ee")
         self.assertEqual(manifest["repository"], "https://github.com/soulsteads/soulsteads-platform")
         self.assertEqual(manifest["schema_version"], 1)
         sources = {
@@ -62,6 +62,7 @@ class CollectorTests(unittest.TestCase):
             "rust-config-sqlite": ("crates/platform-config-store/src/config_sqlite.rs", "config_sqlite.rs"),
             "rust-config-cli": ("crates/platform-config-store/src/config_cli.rs", "config_cli.rs"),
             "rust-product-adapter": ("crates/platform-product-adapters/src/product_adapter.rs", "product_adapter.rs"),
+            "rust-messaging-settings": ("crates/platform-product-adapters/src/messaging_settings.rs", "messaging_settings.rs"),
             "rust-product-json-fields": ("crates/platform-product-adapters/src/product_json_fields.rs", "product_json_fields.rs"),
             "ui-config-storage": ("ui/config-storage.js", "config-storage.js"),
             "ui-config-storage-css": ("ui/config-storage.css", "config-storage.css"),

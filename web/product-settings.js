@@ -69,7 +69,7 @@ window.ManagerProductSettings = {
       } catch { status.textContent = "Could not read the settings audit."; }
     });
     function mountStorage(selected, current, snapshot) {
-      if (!window.SoulsteadsConfigStorage) return;
+      if (!window.SoulsteadsConfigStorage || !snapshot.fields.length) return;
       const stable = () => { if (current !== generation || selected !== route()) throw Error("Settings target changed."); };
       const labels = Object.fromEntries(snapshot.fields.map(field => [field.id, field.label]));
       storageView = window.SoulsteadsConfigStorage.mount(storage, {

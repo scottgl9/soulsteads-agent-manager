@@ -5,7 +5,6 @@ mod admin_static;
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/config_store.rs"]
-#[allow(clippy::collapsible_if)] // Keep shared source compatible with its Rust 1.85 MSRV.
 mod config_store;
 #[rustfmt::skip]
 #[allow(dead_code)]
@@ -27,6 +26,10 @@ mod hermes_plugins;
 mod hermes_skillstore_plugin;
 mod journal;
 mod manager_preferences;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/messaging_settings.rs"]
+mod messaging_settings;
 mod messaging_artifact;
 mod node;
 mod owner;
