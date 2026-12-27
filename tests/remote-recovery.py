@@ -42,7 +42,7 @@ try:
     authorized=write('authorized_keys',accepted)
     lost_reply=write('lost-reply', '#!/bin/sh\n' + shlex.quote(str(manager)) + ' node ' + shlex.quote(str(policy)) + ' >/dev/null\nexit 1\n')
     os.chmod(lost_reply,0o700)
-    dropped='restrict,command="' + str(lost_reply) + '" ' + public + '\n' 
+    dropped='restrict,command="' + str(lost_reply) + '" ' + public + '\n'
     stage=base/'stage'; stage.mkdir(mode=0o700)
     msg=json.loads(run(manager,'stage-native-artifact','messaging',messaging,stage).stdout)
     wb=json.loads(run(manager,'stage-native-artifact','workboard',workboard,stage).stdout)
