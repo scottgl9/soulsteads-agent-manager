@@ -197,28 +197,38 @@ pub(crate) fn save(
 #[derive(serde::Deserialize, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ComponentInput {
+    /// ID of an enrolled local machine.
     #[arg(long)]
     pub node: String,
+    /// New resource ID on that machine.
     #[arg(long)]
     pub id: String,
-    #[arg(long)]
+    /// Product to observe; no process or control grant is created.
+    #[arg(long, value_parser = ["hermes", "home", "messaging", "workboard", "router", "openclaw", "harness", "gateway", "forge", "skillstore", "hindsight"])]
     pub kind: String,
+    /// Existing absolute profile, Home or file to observe.
     #[arg(long)]
     pub path: Option<String>,
+    /// Local TCP port to observe.
     #[arg(long)]
     pub port: Option<u16>,
+    /// Optional logical agent ID for grouping.
     #[arg(long)]
     pub agent: Option<String>,
 }
 #[derive(serde::Deserialize, clap::Args)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ApplicationInput {
+    /// ID of the enrolled machine.
     #[arg(long)]
     pub node: String,
+    /// Existing resource ID on that machine.
     #[arg(long)]
     pub resource: String,
+    /// Label shown in Applications.
     #[arg(long)]
     pub name: String,
+    /// Browser-reachable HTTP(S) URL without credentials, query or fragment.
     #[arg(long)]
     pub url: String,
 }

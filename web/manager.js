@@ -21,9 +21,10 @@
     openclaw: "OpenClaw",
   };
   const navSections = {
-    "Inventory": ["Overview", "Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
+    "Start": ["Overview", "Settings", "Setup"],
+    "Inventory": ["Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
-    "Operations": ["Activity", "Vault", "Setup", "Settings"],
+    "Operations": ["Activity", "Vault"],
   };
   const tabs = Object.values(navSections).flat();
   const views = tabs.map((name) => name.toLowerCase().replaceAll(" ", "-"));
@@ -3266,6 +3267,7 @@
     Activity: "M7 3h13v18H7zM4 6v12M10 8h7M10 12h7M10 16h5",
     Vault: "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
     Setup: "M9 4h6v3h4v13H5V7h4zM9 7h6M9 12h6M9 16h6",
+    Settings: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
   };
   for (const [label, routes] of Object.entries(navSections)) {
     const group = box("nav-group", el("span", label, "nav-label"));

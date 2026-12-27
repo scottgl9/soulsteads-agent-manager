@@ -128,17 +128,21 @@ enum Command {
     },
     /// Register an observation-only local component without editing TOML.
     SettingsAddComponent {
+        /// Private Manager state directory.
         root: PathBuf,
         #[command(flatten)]
         input: settings::ComponentInput,
+        /// Current console port, used to check application origins.
         #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
         console_port: u16,
     },
     /// Bind an existing application to an enrolled resource.
     SettingsAddApplication {
+        /// Private Manager state directory.
         root: PathBuf,
         #[command(flatten)]
         input: settings::ApplicationInput,
+        /// Current console port, used to check application origins.
         #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
         console_port: u16,
     },

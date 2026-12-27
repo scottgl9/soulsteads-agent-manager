@@ -1460,3 +1460,9 @@ iframe {
 .settings-advanced textarea {
   font: 0.88rem/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace;
 }
+
+#content > .settings-guided + .settings-guided,
+#content > .settings-advanced,
+#content > .settings-port {
+  margin-top: 16px;
+}

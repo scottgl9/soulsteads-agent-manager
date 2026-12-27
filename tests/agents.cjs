@@ -1283,7 +1283,7 @@ test(
         await page.unroute("**/api/apps", failingApps);
       }
       await refresh();
-      assert(await content.getByText("Review these application bindings before removal: Owner application.", { exact: true }).isVisible());
+      await content.getByText("Review these application bindings before removal: Owner application.", { exact: true }).waitFor();
       assert.equal(await label.inputValue(), expectedLabel);
       activate(await command());
       await refresh();
