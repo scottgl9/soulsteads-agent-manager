@@ -449,6 +449,10 @@ async fn main() -> Result<()> {
                     node::workboard_install::Operation::Reconcile { revision }
                 }
             };
+            let rechecking = matches!(
+                operation,
+                node::workboard_install::Operation::Reconcile { .. }
+            );
             let vault = vault::Vault::configured(&paths)?;
             let access = vault::Access::new(&vault, None);
             let audit = match &operation {
@@ -485,8 +489,18 @@ async fn main() -> Result<()> {
                 };
                 remote_audit::record(paths.state(), attempt, &node, product, &revision, "cli", outcome)
                     .map_err(|_| anyhow::anyhow!("could not complete audit; installation may have occurred, inspect the reviewed host receipt before retrying"))?;
+                if outcome == "unconfirmed" {
+                    anyhow::bail!(
+                        "installation outcome is unconfirmed; reconnect the pinned host and use remote-install-audit and remote-install reconcile, or inspect the reviewed host receipt before retrying"
+                    );
+                }
             }
-            println!("{}", serde_json::to_string_pretty(&result?)?);
+            let result = result.map_err(|_| if rechecking {
+                anyhow::anyhow!("receipt not verified; check the pinned SSH connection and reviewed destination before another install")
+            } else {
+                anyhow::anyhow!("remote install observation failed; check the host address, pinned SSH host key, restricted helper and host grant, then try again")
+            })?;
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::HermesPlan {
             node,

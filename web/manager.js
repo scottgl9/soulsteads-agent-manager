@@ -75,6 +75,7 @@
   const routeMemory = new Map();
   const absentBindings = new Set();
   const remoteSshInstalls = new Map();
+  let softwareAuditPanel = null;
   const sources = { fleet: "Agent inventory", apps: "application bindings", history: "activity receipts" };
   const loading = new Set();
   let discovery = null;
@@ -392,6 +393,7 @@
   }
   function logout(message = "") {
     productSettingsCleanup?.(); productSettingsCleanup = null;
+    softwareAuditPanel = null;
     rememberSession("");
     closeBackup();
     $("machine-enrollment")?.close();
@@ -2476,8 +2478,21 @@
       default: return "Unavailable · Check the SSH target and node helper";
     }
   }
+  async function recheckRemoteAttempt(node, kind, ticket) {
+    const base = kind === "messaging" ? `messaging-install/${encodeURIComponent(node)}` : `native-install/${encodeURIComponent(node)}/${encodeURIComponent(kind)}`;
+    try { return await api(base + "/reconcile", { ticket }); }
+    catch (error) {
+      if (error.message === "401") logout(authMode === "account" ? "Your session ended. Sign in again." : "Access key not accepted.");
+      throw error;
+    }
+  }
+  function refreshRemoteInstallPanel() {
+    const panel = $("workboard-ssh-installs");
+    if (panel) { panel.replaceChildren(); renderRemoteSshInstalls(panel); }
+  }
   function renderRemoteSshInstalls(panel) {
-    for (const { host, directory, outcome, label, kind } of remoteSshInstalls.values()) {
+    for (const install of remoteSshInstalls.values()) {
+      const { host, directory, outcome, label, kind, node, ticket } = install;
       const status = text("");
       if (outcome === "pending") {
         status.textContent = `Installing the reviewed ${label} binary…`;
@@ -2486,10 +2501,26 @@
       } else if (outcome === "receipt_matches") {
         status.textContent = "The confirmation reply was not verified, but the reviewed destination contains a matching binary and receipt. Runtime and service health remain unverified.";
       } else {
-        status.textContent = "Installation outcome unknown. Before retrying, verify the receipt on the SSH host in ";
+        status.textContent = install.recheckFailed
+          ? "Receipt not verified. Check the pinned SSH connection and Vault approval, then inspect the reviewed destination before another install: "
+          : "Installation outcome unknown. Before retrying, verify the receipt on the SSH host in ";
         status.append(el("code", directory), ". Current install status may describe a different directory.");
       }
       const card = box("card", el("h2", `${label} install · ${host}`), status);
+      if (outcome === "unconfirmed") {
+        const check = btn("Check reviewed receipt", async () => {
+          if (install.rechecking) return;
+          install.rechecking = true; refreshRemoteInstallPanel();
+          try {
+            const result = await recheckRemoteAttempt(node, kind, ticket);
+            if (result.outcome === "receipt_matches") install.outcome = "receipt_matches";
+            else install.recheckFailed = true;
+          } catch { install.recheckFailed = true; }
+          finally { install.rechecking = false; refreshRemoteInstallPanel(); }
+        }, "inspect");
+        check.disabled = Boolean(install.rechecking);
+        card.append(check);
+      }
       if (outcome === "installed" || outcome === "receipt_matches") {
         const entry = softwareCatalog.find(item => item.kind === kind);
         card.append(text("On the owning host, use the receipt's binary and complete that product's setup before checking its service or application."));
@@ -2504,13 +2535,9 @@
     const node = target.id;
     const key = `${node}/${kind}`;
     if (remoteSshInstalls.get(key)?.outcome === "pending") return;
-    const install = { host: machineLabel(target), directory: review.install_directory, outcome: "pending", label, kind };
+    const install = { host: machineLabel(target), node, ticket: review.ticket, directory: review.install_directory, outcome: "pending", label, kind };
     const update = () => {
-      const panel = $("workboard-ssh-installs");
-      if (panel) {
-        panel.replaceChildren();
-        renderRemoteSshInstalls(panel);
-      }
+      refreshRemoteInstallPanel();
       const inspect = document.querySelector(`[data-remote-install="${kind}"]`);
       if (inspect?.dataset.node === node) inspect.disabled = install.outcome === "pending";
     };
@@ -2537,22 +2564,41 @@
     installs.setAttribute("aria-live", "polite");
     renderRemoteSshInstalls(installs);
     out.append(installs);
-    const audit = el("details", null, "card");
-    const auditResults = el("div");
-    auditResults.setAttribute("aria-live", "polite");
-    audit.append(el("summary", "Remote installation audit"), text("Confirmation attempts are recorded locally. The host receipt identifies the verified package and destination."), auditResults);
-    audit.ontoggle = async () => {
-      if (!audit.open) return;
-      auditResults.replaceChildren(text("Loading audit…"));
-      try {
-        const entries = await api("remote-install-audit");
-        if (!audit.isConnected || !audit.open) return;
-        const list = el("ul");
-        for (const entry of entries.slice().reverse()) list.append(el("li", `${new Date(entry.time_unix * 1000).toLocaleString()} · ${entry.node} · ${names[entry.product] || entry.product} · ${entry.outcome} · ${entry.source} · ${entry.revision.slice(0, 12)}`));
-        auditResults.replaceChildren(entries.length ? list : text("No remote installation confirmations recorded."));
-      } catch { auditResults.replaceChildren(text("Could not load the private audit. Check Manager's state directory.")); }
-    };
-    out.append(audit);
+    if (!softwareAuditPanel) {
+      const audit = el("details", null, "card");
+      const auditResults = el("div");
+      auditResults.setAttribute("aria-live", "polite");
+      audit.append(el("summary", "Remote installation audit"), text("Confirmation attempts are recorded locally. The host receipt identifies the verified package and destination."));
+      let auditVersion = 0;
+      async function loadAudit() {
+        const current = ++auditVersion;
+        auditResults.replaceChildren(text("Loading audit…"));
+        try {
+          const entries = await api("remote-install-audit");
+          if (!audit.open || current !== auditVersion) return;
+          const list = el("ul"), latest = new Map(entries.map(entry => [entry.attempt, entry]));
+          for (const entry of entries.slice().reverse()) {
+            const row = el("li", `${new Date(entry.time_unix * 1000).toLocaleString()} · ${entry.node} · ${names[entry.product] || entry.product} · ${entry.outcome} · ${entry.source} · ${entry.revision.slice(0, 12)}`);
+            if (latest.get(entry.attempt) === entry && ["requested", "unconfirmed"].includes(entry.outcome)) {
+              const message = el("span"); message.setAttribute("role", "status");
+              const check = btn("Check reviewed receipt", async () => {
+                check.disabled = true;
+                try { const result = await recheckRemoteAttempt(entry.node, entry.product, entry.attempt); message.textContent = result.outcome === "receipt_matches" ? " Receipt matches the reviewed installation." : " Receipt not verified. Check the pinned SSH connection, Vault approval and reviewed destination before another install."; }
+                catch { message.textContent = " Receipt not verified. Check the pinned SSH connection, Vault approval and reviewed destination before another install."; }
+                finally { check.disabled = false; }
+              }, "inspect");
+              row.append(" ", check, message);
+            }
+            list.append(row);
+          }
+          auditResults.replaceChildren(entries.length ? list : text("No remote installation confirmations recorded."));
+        } catch { if (audit.open && current === auditVersion) auditResults.replaceChildren(text("Could not load the private audit. Check Manager's state directory.")); }
+      }
+      audit.append(btn("Refresh audit", loadAudit, "inspect"), auditResults);
+      audit.ontoggle = () => { if (audit.open) void loadAudit(); else auditVersion++; };
+      softwareAuditPanel = audit;
+    }
+    out.append(softwareAuditPanel);
     if (!available.fleet)
       out.append(box("warning", text("Host inventory unavailable. Software links are still available.")));
     else if (unknown.length)
@@ -2622,9 +2668,11 @@
         const supported = target?.online && (remote || target.transport === "local");
         const lane = remote ? "SSH" : "local";
 
-        const status = text(`Select an available local or SSH machine to inspect its owner's staged ${label} install.`);
+        const status = text(supported
+          ? `Inspect ${machineLabel(target)} for its owner's staged ${label} install.`
+          : `Select an available local or SSH machine to inspect its owner's staged ${label} install.`);
         const disabledReason = !host ? "Select a machine first." : !target?.online
-          ? "The selected machine is unavailable. Reconnect it before inspecting an install."
+          ? remote ? "The selected machine is unavailable. Check its address, pinned SSH host key, restricted helper and Vault approval; reconnect and refresh before inspecting an install." : "The selected machine is unavailable. Check its local node policy and refresh before inspecting an install."
           : !supported ? "This native installation adapter is local only; use the official guide on the remote host." : "";
         if (disabledReason) status.textContent = disabledReason;
         status.setAttribute("aria-live", "polite");
@@ -2711,7 +2759,7 @@
                 !/^[0-9a-f-]{36}$/.test(result.ticket || "")) throw Error("invalid review");
             const directory = result.install_directory;
             if (remote && (typeof directory !== "string" || !directory.startsWith("/"))) throw Error("missing SSH install destination");
-            status.textContent = `Install only ${label} ${version} on ${machineLabel(target)}${remote ? " over enrolled SSH" : " into the owner's enrolled unused directory"}. No service starts. Review expires in five minutes.`;
+            status.textContent = `Install only ${label} ${version} on ${machineLabel(target)}${remote ? " over enrolled SSH" : " into the owner's enrolled unused directory"}. Existing versions and state are not replaced; switching versions is a separate host-owner step. No service starts. Review expires in five minutes.`;
             if (remote) status.append(" Destination: ", el("code", directory));
             status.append(" SHA-256: ", el("code", digest));
             controls.append(btn(`Confirm ${label} installation`, async () => {

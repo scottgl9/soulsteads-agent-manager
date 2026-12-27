@@ -34,7 +34,7 @@ fn parse(text: &str) -> Result<Vec<Entry>> {
         .map(|line| Ok(serde_json::from_str(line)?))
         .collect()
 }
-pub(crate) fn read(root: &Path) -> Result<Vec<Entry>> {
+fn read_all(root: &Path) -> Result<Vec<Entry>> {
     owner::private_root(root)?;
     let path = root.join(FILE);
     match std::fs::symlink_metadata(&path) {
@@ -44,11 +44,48 @@ pub(crate) fn read(root: &Path) -> Result<Vec<Entry>> {
         }
     }
     let text = crate::settings::read_private(&path)?;
-    let mut entries = parse(&text)?;
+    parse(&text)
+}
+pub(crate) fn read(root: &Path) -> Result<Vec<Entry>> {
+    let mut entries = read_all(root)?;
     if entries.len() > 200 {
         entries.drain(..entries.len() - 200);
     }
     Ok(entries)
+}
+/// Resolve a recheck only from an owner-private, recorded installation attempt.
+pub(crate) fn reviewed_revision(
+    root: &Path,
+    attempt: Uuid,
+    node: &str,
+    product: NativeProduct,
+) -> Result<String> {
+    ensure!(
+        !attempt.is_nil() && crate::node::valid(node),
+        "invalid installation attempt"
+    );
+    let entries = read_all(root)?;
+    let mut matching = entries.iter().filter(|entry| entry.attempt == attempt);
+    let first = matching
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("installation attempt is unavailable"))?;
+    ensure!(
+        first.outcome == "requested"
+            && first.node == node
+            && first.product == product
+            && ["browser", "cli"].contains(&first.source.as_str())
+            && crate::transport::valid_revision(&first.revision),
+        "installation attempt does not match"
+    );
+    ensure!(
+        matching.all(|entry| entry.node == first.node
+            && entry.product == first.product
+            && entry.revision == first.revision
+            && ["browser", "cli"].contains(&entry.source.as_str())
+            && ["installed", "receipt_matches", "unconfirmed"].contains(&entry.outcome.as_str())),
+        "installation audit is inconsistent"
+    );
+    Ok(first.revision.clone())
 }
 pub(crate) fn record(
     root: &Path,
@@ -118,6 +155,91 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     #[test]
+    fn receipt_recheck_requires_a_consistent_recorded_attempt() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        let attempt = Uuid::new_v4();
+        let revision = "a".repeat(64);
+        record(
+            dir.path(),
+            attempt,
+            "remote",
+            NativeProduct::Messaging,
+            &revision,
+            "cli",
+            "requested",
+        )?;
+        record(
+            dir.path(),
+            attempt,
+            "remote",
+            NativeProduct::Messaging,
+            &revision,
+            "cli",
+            "unconfirmed",
+        )?;
+        record(
+            dir.path(),
+            attempt,
+            "remote",
+            NativeProduct::Messaging,
+            &revision,
+            "browser",
+            "receipt_matches",
+        )?;
+        assert_eq!(
+            reviewed_revision(dir.path(), attempt, "remote", NativeProduct::Messaging)?,
+            revision
+        );
+        record(
+            dir.path(),
+            attempt,
+            "remote",
+            NativeProduct::Messaging,
+            &"b".repeat(64),
+            "browser",
+            "unconfirmed",
+        )?;
+        assert!(
+            reviewed_revision(dir.path(), attempt, "remote", NativeProduct::Messaging).is_err()
+        );
+        Ok(())
+    }
+    #[test]
+    fn recheck_can_resolve_an_attempt_older_than_the_visible_audit_window() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        let attempt = Uuid::new_v4();
+        let revision = "a".repeat(64);
+        let entry = |attempt, outcome: &str| Entry {
+            time_unix: 1,
+            attempt,
+            node: "remote".into(),
+            product: NativeProduct::Messaging,
+            revision: revision.clone(),
+            source: "browser".into(),
+            outcome: outcome.into(),
+        };
+        let mut entries = vec![entry(attempt, "requested")];
+        entries.extend((0..201).map(|_| entry(Uuid::new_v4(), "requested")));
+        entries.push(entry(attempt, "unconfirmed"));
+        let text = entries
+            .iter()
+            .map(|item| serde_json::to_string(item).unwrap() + "\n")
+            .collect::<String>();
+        std::fs::write(dir.path().join(FILE), text)?;
+        std::fs::set_permissions(
+            dir.path().join(FILE),
+            std::fs::Permissions::from_mode(0o600),
+        )?;
+        assert_eq!(read(dir.path())?.len(), 200);
+        assert_eq!(
+            reviewed_revision(dir.path(), attempt, "remote", NativeProduct::Messaging)?,
+            revision
+        );
+        Ok(())
+    }
+    #[test]
     fn audit_is_private_bounded_and_rejects_aliases() -> Result<()> {
         let dir = tempfile::tempdir()?;
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
@@ -142,6 +264,21 @@ mod tests {
             "installed",
         )?;
         assert_eq!(read(dir.path())?.len(), 2);
+        assert_eq!(
+            reviewed_revision(dir.path(), attempt, "local", NativeProduct::Messaging)?,
+            revision
+        );
+        assert!(reviewed_revision(dir.path(), attempt, "other", NativeProduct::Messaging).is_err());
+        assert!(reviewed_revision(dir.path(), attempt, "local", NativeProduct::Workboard).is_err());
+        assert!(
+            reviewed_revision(
+                dir.path(),
+                Uuid::new_v4(),
+                "local",
+                NativeProduct::Messaging
+            )
+            .is_err()
+        );
         assert_eq!(
             std::fs::metadata(dir.path().join(FILE))?
                 .permissions()

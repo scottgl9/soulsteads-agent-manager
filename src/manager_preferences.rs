@@ -192,6 +192,7 @@ pub(crate) fn run(root: &Path, operation: Operation) -> Result<Outcome> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use anyhow::Context;
     use std::os::unix::fs::PermissionsExt;
     #[test]
     fn defaults_are_inert_and_reviewed_changes_are_bound() -> Result<()> {
@@ -201,7 +202,7 @@ mod tests {
             revision,
             snapshot,
             editable,
-        } = run(root.path(), Operation::Inspect)?
+        } = run(root.path(), Operation::Inspect).context("initial preferences inspection")?
         else {
             panic!()
         };
@@ -217,7 +218,8 @@ mod tests {
                 revision: revision.clone(),
                 changes: changes.clone(),
             },
-        )?
+        )
+        .context("preferences preview")?
         else {
             panic!()
         };
@@ -238,10 +240,13 @@ mod tests {
                 review: review.clone(),
                 changes: changes.clone(),
             },
-        )?;
+        )
+        .context("first preferences apply")?;
         assert!(root.path().join(FILE).exists());
         assert!(run(root.path(), Operation::Apply { review, changes }).is_err());
-        let Outcome::Inspected { snapshot, .. } = run(root.path(), Operation::Inspect)? else {
+        let Outcome::Inspected { snapshot, .. } =
+            run(root.path(), Operation::Inspect).context("final preferences inspection")?
+        else {
             panic!()
         };
         assert_eq!(snapshot.fields[0].value, FieldValue::Integer(24));

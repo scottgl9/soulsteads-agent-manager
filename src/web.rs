@@ -325,6 +325,77 @@ async fn native_install_cancel_inner(
     Ok(Json(json!({"outcome":"canceled"})))
 }
 
+async fn messaging_install_reconcile(
+    State(app): State<App>,
+    Extension(session): Extension<VaultSession>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(node): axum::extract::Path<String>,
+    Json(input): Json<NativeCancel>,
+) -> Result<Json<Value>, Code> {
+    native_install_reconcile_inner(app, session, headers, node, NativeProduct::Messaging, input)
+        .await
+}
+async fn native_install_reconcile(
+    State(app): State<App>,
+    Extension(session): Extension<VaultSession>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path((node, product)): axum::extract::Path<(String, NativeProduct)>,
+    Json(input): Json<NativeCancel>,
+) -> Result<Json<Value>, Code> {
+    native_install_reconcile_inner(app, session, headers, node, product, input).await
+}
+async fn native_install_reconcile_inner(
+    app: App,
+    session: VaultSession,
+    headers: axum::http::HeaderMap,
+    node: String,
+    product: NativeProduct,
+    input: NativeCancel,
+) -> Result<Json<Value>, Code> {
+    native_owner(&app, &headers)?;
+    let revision =
+        crate::remote_audit::reviewed_revision(app.paths.state(), input.ticket, &node, product)
+            .map_err(|_| Code::CONFLICT)?;
+    let NativeTarget::Ssh(machine) = native_target(&app, &node, product)? else {
+        return Err(Code::FORBIDDEN);
+    };
+    let _permit = app
+        .install_readers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let verified = matches!(
+        remote_native_operation(
+            machine,
+            &app,
+            session,
+            product,
+            WorkboardOperation::Reconcile {
+                revision: revision.clone()
+            }
+        )
+        .await,
+        Ok(WorkboardOutcome::Reconciled { .. })
+    );
+    native_owner(&app, &headers)?;
+    if verified
+        && crate::remote_audit::record(
+            app.paths.state(),
+            input.ticket,
+            &node,
+            product,
+            &revision,
+            "browser",
+            "receipt_matches",
+        )
+        .is_ok()
+    {
+        Ok(Json(json!({"outcome":"receipt_matches"})))
+    } else {
+        Ok(Json(json!({"outcome":"unconfirmed"})))
+    }
+}
+
 async fn messaging_install_confirm(
     State(app): State<App>,
     Extension(session): Extension<VaultSession>,
@@ -1729,6 +1800,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
             post(messaging_install_confirm),
         )
         .route(
+            "/api/messaging-install/{node}/reconcile",
+            post(messaging_install_reconcile),
+        )
+        .route(
             "/api/messaging-install/{node}/cancel",
             post(messaging_install_cancel),
         )
@@ -1743,6 +1818,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route(
             "/api/native-install/{node}/{product}/confirm",
             post(native_install_confirm),
+        )
+        .route(
+            "/api/native-install/{node}/{product}/reconcile",
+            post(native_install_reconcile),
         )
         .route(
             "/api/native-install/{node}/{product}/cancel",
