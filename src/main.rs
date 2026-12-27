@@ -114,7 +114,7 @@ enum Command {
         #[arg(long)]
         generate: bool,
     },
-    /// Print a settings document and its revision as JSON (fleet or a local machine ID).
+    /// Print a settings document and its revision as JSON (fleet or node:MACHINE).
     SettingsShow { root: PathBuf, name: String },
     /// Replace settings from a UTF-8 file after validation and revision check.
     SettingsSave {
@@ -124,6 +124,27 @@ enum Command {
         #[arg(long)]
         expected_revision: String,
         #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
+    },
+    /// Register an observation-only local component without editing TOML.
+    SettingsAddComponent {
+        root: PathBuf,
+        #[command(flatten)]
+        input: settings::ComponentInput,
+        #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
+        console_port: u16,
+    },
+    /// Bind an existing application to an enrolled resource.
+    SettingsAddApplication {
+        root: PathBuf,
+        #[command(flatten)]
+        input: settings::ApplicationInput,
+        #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
+        console_port: u16,
+    },
+    /// Print a reviewed host-side checklist for changing the listener port.
+    SettingsPortPlan {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
     },
     /// Start a loopback-only management console for this private directory.
@@ -272,11 +293,44 @@ async fn main() -> Result<()> {
             port,
         } => {
             let paths = paths::ManagerPaths::user(&root.canonicalize()?);
-            let text = std::fs::read_to_string(file)?;
+            let file = if file.is_absolute() {
+                file
+            } else {
+                std::env::current_dir()?.join(file)
+            };
+            let text = settings::read_private(&file)?;
             let console = web::settings_console(port)?;
             settings::save(&paths, &name, &expected_revision, &text, &console)?;
             println!(
                 "Settings saved. Restart Manager after fleet changes; refresh for local policy changes."
+            );
+        }
+        Command::SettingsAddComponent {
+            root,
+            input,
+            console_port,
+        } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            settings::add_component(&paths, &input, &web::settings_console(console_port)?)?;
+            println!("Component saved. Refresh inventory to observe it.");
+        }
+        Command::SettingsAddApplication {
+            root,
+            input,
+            console_port,
+        } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            settings::add_application(&paths, &input, &web::settings_console(console_port)?)?;
+            println!("Application saved. Restart Manager after pending actions finish.");
+        }
+        Command::SettingsPortPlan { port } => {
+            let plan = settings::port_plan(port)?;
+            println!("New address: {}", plan.address);
+            for (index, step) in plan.steps.iter().enumerate() {
+                println!("{}. {}", index + 1, step);
+            }
+            println!(
+                "Host-specific guide: https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/service.md#change-the-console-port"
             );
         }
         Command::Serve { root, port } => web::serve(root, port).await?,

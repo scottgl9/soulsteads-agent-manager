@@ -18,7 +18,33 @@ pub(crate) struct Document {
     pub revision: String,
 }
 
-fn read_private(path: &Path) -> Result<String> {
+fn check_ancestors(path: &Path) -> Result<()> {
+    ensure!(
+        path.is_absolute()
+            && path.components().all(|part| matches!(
+                part,
+                std::path::Component::RootDir | std::path::Component::Normal(_)
+            )),
+        "use an absolute physical settings path"
+    );
+    let parent = path
+        .parent()
+        .ok_or_else(|| anyhow::anyhow!("settings file needs a parent directory"))?;
+    let uid = unsafe { libc::geteuid() };
+    for directory in parent.ancestors() {
+        let meta = directory.symlink_metadata()?;
+        ensure!(
+            meta.is_dir()
+                && (meta.uid() == 0 || meta.uid() == uid)
+                && (meta.mode() & 0o022 == 0 || (meta.uid() == 0 && meta.mode() & 0o1000 != 0)),
+            "settings path needs physical, trusted directory ancestors"
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn read_private(path: &Path) -> Result<String> {
+    check_ancestors(path)?;
     let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -106,7 +132,13 @@ pub(crate) fn save(
             && meta.nlink() == 1,
         "invalid settings lock"
     );
-    rustix::fs::flock(&lock, rustix::fs::FlockOperation::LockExclusive)?;
+    rustix::fs::flock(&lock, rustix::fs::FlockOperation::NonBlockingLockExclusive).map_err(
+        |_| {
+            anyhow::anyhow!(
+                "another settings or machine enrollment save is in progress; retry shortly"
+            )
+        },
+    )?;
     let path = target(paths, name)?;
     ensure!(
         revision(&read_private(&path)?) == expected,
@@ -162,6 +194,183 @@ pub(crate) fn save(
     Ok(())
 }
 
+#[derive(serde::Deserialize, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ComponentInput {
+    #[arg(long)]
+    pub node: String,
+    #[arg(long)]
+    pub id: String,
+    #[arg(long)]
+    pub kind: String,
+    #[arg(long)]
+    pub path: Option<String>,
+    #[arg(long)]
+    pub port: Option<u16>,
+    #[arg(long)]
+    pub agent: Option<String>,
+}
+#[derive(serde::Deserialize, clap::Args)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ApplicationInput {
+    #[arg(long)]
+    pub node: String,
+    #[arg(long)]
+    pub resource: String,
+    #[arg(long)]
+    pub name: String,
+    #[arg(long)]
+    pub url: String,
+}
+fn quote(value: &str) -> String {
+    serde_json::to_string(value).expect("string serialization")
+}
+fn append(
+    paths: &ManagerPaths,
+    target: &str,
+    doc: Document,
+    addition: &str,
+    console: &url::Url,
+) -> Result<()> {
+    let separator = if doc.text.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    save(
+        paths,
+        target,
+        &doc.revision,
+        &format!("{}{separator}{addition}", doc.text),
+        console,
+    )
+}
+pub(crate) fn add_component(
+    paths: &ManagerPaths,
+    input: &ComponentInput,
+    console: &url::Url,
+) -> Result<()> {
+    ensure!(
+        node::valid(&input.node) && node::valid(&input.id),
+        "invalid machine or resource ID"
+    );
+    ensure!(
+        [
+            "hermes",
+            "home",
+            "messaging",
+            "workboard",
+            "router",
+            "openclaw",
+            "harness",
+            "gateway",
+            "forge",
+            "skillstore",
+            "hindsight"
+        ]
+        .contains(&input.kind.as_str()),
+        "unsupported component type"
+    );
+    ensure!(
+        input.path.is_some() || input.port.is_some(),
+        "provide an absolute path or a port"
+    );
+    ensure!(
+        input
+            .path
+            .as_ref()
+            .is_none_or(|path| Path::new(path).is_absolute())
+            && input.port != Some(0),
+        "invalid path or port"
+    );
+    ensure!(
+        input.agent.as_ref().is_none_or(|agent| node::valid(agent)),
+        "invalid agent ID"
+    );
+    let target = format!("node:{}", input.node);
+    let doc = get(paths, &target)?;
+    ensure!(
+        !node::policy_text_ids(&doc.text, &input.node)?.contains(&input.id),
+        "resource ID already exists on this machine"
+    );
+    let mut lines = format!(
+        "[[resource]]\nid = {}\nkind = {}\n",
+        quote(&input.id),
+        quote(&input.kind)
+    );
+    if let Some(path) = &input.path {
+        lines.push_str(&format!("path = {}\n", quote(path)));
+    }
+    if let Some(port) = input.port {
+        lines.push_str(&format!("port = {port}\n"));
+    }
+    if let Some(agent) = &input.agent {
+        lines.push_str(&format!("agents = [{}]\n", quote(agent)));
+    }
+    append(paths, &target, doc, &lines, console)
+}
+pub(crate) fn add_application(
+    paths: &ManagerPaths,
+    input: &ApplicationInput,
+    console: &url::Url,
+) -> Result<()> {
+    ensure!(
+        node::valid(&input.node) && node::valid(&input.resource),
+        "invalid machine or resource ID"
+    );
+    ensure!(
+        !input.name.trim().is_empty() && input.name.len() <= 64,
+        "invalid application name"
+    );
+    let target = url::Url::parse(&input.url)?;
+    ensure!(
+        ["http", "https"].contains(&target.scheme())
+            && target.username().is_empty()
+            && target.password().is_none()
+            && target.query().is_none()
+            && target.fragment().is_none(),
+        "application URL must be HTTP or HTTPS without credentials, query or fragment"
+    );
+    let doc = get(paths, "fleet")?;
+    let fleet = Fleet::from_text(paths, &doc.text)?;
+    ensure!(
+        !fleet.app.iter().any(|app| app.node == input.node
+            && app.resource == input.resource
+            && app.name == input.name),
+        "this application binding already exists"
+    );
+    let addition = format!(
+        "[[app]]\nnode = {}\nresource = {}\nname = {}\nurl = {}\nembed = false\n",
+        quote(&input.node),
+        quote(&input.resource),
+        quote(&input.name),
+        quote(&input.url)
+    );
+    append(paths, "fleet", doc, &addition, console)
+}
+
+#[derive(Serialize)]
+pub(crate) struct PortPlan {
+    pub port: u16,
+    pub address: String,
+    pub steps: Vec<String>,
+}
+
+pub(crate) fn port_plan(port: u16) -> Result<PortPlan> {
+    ensure!(port != 0, "choose a port from 1 to 65535");
+    Ok(PortPlan {
+        port,
+        address: format!("http://127.0.0.1:{port}/"),
+        steps: vec![
+            "On the Manager host, inspect the actual service definition and its effective overrides, or the command used for a manual launch. Make a private staging copy before changing its --port value; preserve its executable, state directory and other arguments.".into(),
+            format!("In Settings, review local machine policies for the Manager console observation and change its port to {port} if it represents this listener. Save the policy; do not change unrelated observations."),
+            format!("Run check-inventory with --port {port} on the host. Confirm the new port is available and update any private SSH tunnel, reverse proxy, public HTTPS origin and app origins as needed."),
+            "After pending actions finish, review and install the staged service definition using the host's service manager, then restart Manager. For a manual launch, stop the old process and start it with the reviewed --port value.".into(),
+            "Open the new loopback address, sign in again and refresh inventory. If it does not start, inspect service logs and restore the previous launcher and console observation before retrying.".into(),
+        ],
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,6 +424,31 @@ mod tests {
             std::fs::metadata(&policy)?.permissions().mode() & 0o777,
             0o600
         );
+        let component = ComponentInput {
+            node: "local".into(),
+            id: "new-chat".into(),
+            kind: "messaging".into(),
+            path: None,
+            port: Some(8789),
+            agent: None,
+        };
+        add_component(&paths, &component, &console)?;
+        assert!(add_component(&paths, &component, &console).is_err());
+        let application = ApplicationInput {
+            node: "local".into(),
+            resource: "new-chat".into(),
+            name: "New workspace".into(),
+            url: "http://127.0.0.1:8789/".into(),
+        };
+        add_application(&paths, &application, &console)?;
+        assert!(add_application(&paths, &application, &console).is_err());
+        let sensitive = ApplicationInput {
+            url: "http://127.0.0.1:8789/?token=secret".into(),
+            name: "Other".into(),
+            ..application
+        };
+        assert!(add_application(&paths, &sensitive, &console).is_err());
+        assert!(!std::fs::read_to_string(&fleet)?.contains("secret"));
         Ok(())
     }
 
@@ -236,6 +470,13 @@ mod tests {
             std::fs::Permissions::from_mode(0o644),
         )?;
         assert!(get(&paths, "fleet").is_err());
+        let unsafe_dir = root.join("unsafe");
+        std::fs::create_dir(&unsafe_dir)?;
+        std::fs::set_permissions(&unsafe_dir, std::fs::Permissions::from_mode(0o777))?;
+        let nested = unsafe_dir.join("file");
+        std::fs::write(&nested, "private")?;
+        std::fs::set_permissions(&nested, std::fs::Permissions::from_mode(0o600))?;
+        assert!(read_private(&nested).is_err());
         Ok(())
     }
 }

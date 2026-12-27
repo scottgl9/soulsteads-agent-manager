@@ -480,7 +480,7 @@
     }
     if (!res.ok) {
       const error = new Error(String(res.status));
-      if (path === "settings") {
+      if (path.startsWith("settings")) {
         const detail = await res.json().catch(() => null);
         error.message = detail?.error || "Could not save settings.";
       }
@@ -3023,9 +3023,7 @@
           el("h2", "Manager is running. Add your first team tool."),
           text("Overview only sees Manager itself so far. Connect an existing Messaging Workspace for chat, register a Workboard for shared work, or browse optional tools. Each product can also run independently."),
           box("row controls",
-            btn("Connect Messaging", () => go("Setup", {
-              task: "register", scope: "existing", node: local.id, kind: "messaging", workspaceOnly: true,
-            }), "primary"),
+            btn("Connect Messaging", () => go("Settings"), "primary"),
             btn("Register Workboard", () => go("Setup", {
               task: "register", scope: "existing", node: local.id, kind: "workboard",
               id: "team-board", agent: "team", port: "7878", app: "http://127.0.0.1:7878/",

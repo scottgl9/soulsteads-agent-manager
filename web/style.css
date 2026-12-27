@@ -1435,3 +1435,28 @@ iframe {
 .service-recovery li + li {
   margin-top: 4px;
 }
+
+.settings-guided label,
+.settings-advanced label,
+.settings-port label {
+  display: grid;
+  gap: 4px;
+  margin: 12px 0;
+  max-width: 44rem;
+}
+
+.settings-guided input,
+.settings-guided select,
+.settings-advanced select,
+.settings-advanced textarea,
+.settings-port input {
+  min-width: 0;
+  width: 100%;
+}
+
+.settings-guided button,
+.settings-port button { margin: 4px 0 12px; }
+
+.settings-advanced textarea {
+  font: 0.88rem/1.55 ui-monospace, "SFMono-Regular", Consolas, monospace;
+}

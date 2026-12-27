@@ -1,10 +1,11 @@
 "use strict";
 window.ManagerSettings = (() => {
   function render(out, { api, el, text, box, btn }) {
-    const card = box("card");
+    const card = box("card settings-advanced");
     const intro = text("Edit the console inventory or a local machine policy. Remote machine policies remain on their owning machines. Keep these files private; do not put passwords in them.");
     const label = el("label", "Settings document");
     const select = el("select");
+    select.setAttribute("aria-label", "Settings document");
     label.append(select);
     const editorLabel = el("label", "Configuration (TOML)");
     const editor = el("textarea");
@@ -53,8 +54,41 @@ window.ManagerSettings = (() => {
       if (await load()) selected = next;
       else select.value = selected;
     };
-    card.append(intro, label, editorLabel, box("row", save, reload), status);
-    out.append(card);
+    const advanced = el("details");
+    advanced.append(el("summary", "Advanced: edit configuration"), intro, label, editorLabel, box("row", save, reload), status);
+    card.append(advanced);
+    const portCard = box("card settings-port");
+    const portLabel = el("label", "New listener port");
+    const port = el("input");
+    port.type = "number";
+    port.min = "1";
+    port.max = "65535";
+    port.value = location.port || "7810";
+    portLabel.append(port);
+    const plan = el("div");
+    plan.setAttribute("aria-live", "polite");
+    const review = btn("Review port change", async () => {
+      plan.replaceChildren();
+      if (!port.checkValidity()) { port.reportValidity(); return; }
+      review.disabled = true;
+      try {
+        const result = await api("settings/port/" + encodeURIComponent(port.value));
+        const steps = el("ol");
+        for (const step of result.steps) steps.append(el("li", step));
+        plan.append(text(`New local address: ${result.address}`), steps,
+          text("For host-specific instructions, see the service guide. Terminal: soulsteads-agent-manager settings-port-plan --port " + result.port));
+        const link = el("a", "Open service guide");
+        link.href = "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/service.md#change-the-console-port";
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        plan.append(link);
+      } catch { plan.append(text("Could not prepare the port checklist. Check the port and try again.")); }
+      finally { review.disabled = false; }
+    });
+    portCard.append(el("h2", "Listener port"), text("Prepare a host-side change to the console address. Manager will not change or restart your service automatically."), portLabel, review, plan);
+    window.ManagerSettingsGuided.render(out, { api, el, text, box, btn, dirty,
+      refresh: async name => { if (select.value === name) await load(); } });
+    out.append(card, portCard);
     save.disabled = true;
     api("settings").then(async names => {
       if (!card.isConnected) return;

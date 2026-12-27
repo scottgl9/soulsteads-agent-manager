@@ -833,7 +833,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             || path.starts_with("/api/containers/")
             || path.starts_with("/api/app-login/")
             || path == "/api/machine-enrollments"
-            || path == "/api/settings");
+            || path.starts_with("/api/settings"));
     // Fetch metadata identifies browser requests without changing the existing
     // Origin requirement for trusted host-key API callers.
     let browser = h.contains_key("sec-fetch-site");
@@ -892,6 +892,50 @@ async fn settings_get(
 ) -> Result<Json<crate::settings::Document>, Code> {
     native_owner(&app, &headers)?;
     crate::settings::get(&app.paths, &name)
+        .map(Json)
+        .map_err(|_| Code::BAD_REQUEST)
+}
+async fn settings_component(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<crate::settings::ComponentInput>,
+) -> Result<Json<Value>, (Code, Json<Value>)> {
+    native_owner(&app, &headers)
+        .map_err(|code| (code, Json(json!({"error": "Sign in again."}))))?;
+    let origin = Url::parse(&app.origin).map_err(|_| {
+        (
+            Code::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Invalid console origin."})),
+        )
+    })?;
+    crate::settings::add_component(&app.paths, &input, &origin)
+        .map_err(|error| (Code::BAD_REQUEST, Json(json!({"error": error.to_string()}))))?;
+    Ok(Json(json!({"saved": true})))
+}
+async fn settings_application(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<crate::settings::ApplicationInput>,
+) -> Result<Json<Value>, (Code, Json<Value>)> {
+    native_owner(&app, &headers)
+        .map_err(|code| (code, Json(json!({"error": "Sign in again."}))))?;
+    let origin = Url::parse(&app.origin).map_err(|_| {
+        (
+            Code::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Invalid console origin."})),
+        )
+    })?;
+    crate::settings::add_application(&app.paths, &input, &origin)
+        .map_err(|error| (Code::BAD_REQUEST, Json(json!({"error": error.to_string()}))))?;
+    Ok(Json(json!({"saved": true})))
+}
+async fn settings_port_plan(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(port): axum::extract::Path<u16>,
+) -> Result<Json<crate::settings::PortPlan>, Code> {
+    native_owner(&app, &headers)?;
+    crate::settings::port_plan(port)
         .map(Json)
         .map_err(|_| Code::BAD_REQUEST)
 }
@@ -1388,6 +1432,15 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
             }),
         )
         .route(
+            "/settings-guided.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/settings-guided.js"),
+                )
+            }),
+        )
+        .route(
             "/settings.js",
             get(|| async {
                 (
@@ -1510,6 +1563,9 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
                 .post(settings_save)
                 .layer(DefaultBodyLimit::max(1100 * 1024)),
         )
+        .route("/api/settings/port/{port}", get(settings_port_plan))
+        .route("/api/settings/component", post(settings_component))
+        .route("/api/settings/application", post(settings_application))
         .route("/api/settings/{name}", get(settings_get))
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))

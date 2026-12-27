@@ -492,7 +492,7 @@ plugin with Hermes' own management tools before uninstalling it there.
 
 ### Edit local inventory settings
 
-Open **Settings** in the signed-in console to edit the inventory and application bindings or an enrolled local machine's policy. Select the document, edit its TOML, and save. The save validates the fleet, local policies and local application references, checks that the document has not changed since it was loaded, and writes a private replacement. Refresh inventory after saving a local policy. Restart Manager after pending actions finish to load inventory and application changes. Remote machine policies remain on their owning machines. Files must be owner-private regular files; symbolic links and hard links are refused. The containing directory must be owned by you and not writable by others. Keep private credentials in Vault, not in these documents.
+Open **Settings** in the signed-in console to edit the inventory and application bindings or an enrolled local machine's policy. Select the document, edit its TOML, and save. The save validates the fleet, local policies and local application references, checks that the document has not changed since it was loaded, and writes a private replacement. Refresh inventory after saving a local policy. Restart Manager after pending actions finish to load inventory and application changes. Remote machine policies remain on their owning machines. Files must be owner-private regular files; symbolic links and hard links are refused. The containing directory must be owned by you and not writable by others; its physical ancestors must be trusted and not writable by other users (apart from root-owned sticky directories). Keep private credentials in Vault, not in these documents.
 
 The same revision check and validation are available in a terminal. For example, review `settings-show` output, save the `revision`, edit a private copy of the TOML, then supply that revision and the actual console port:
 
@@ -504,3 +504,15 @@ soulsteads-agent-manager settings-save "$state" node:local /path/to/private-edit
 ```
 
 If the console uses `SOULSTEADS_MANAGER_HTTPS_ORIGIN`, set the same variable for `settings-save` so it checks the public origin. If the file changed, reload and reconcile the edit before saving. The check protects against changes seen before replacement; coordinate other manual writers and Manager instances while editing. Validation does not contact SSH machines or establish service health. The listener port, service launcher, Vault credentials and product-specific settings are managed separately using their respective service, Vault and product tools.
+
+For common registrations, **Settings** also provides forms to add a local component and connect an application. These add observation-only entries; they do not install software, start processes, or grant service control. Existing comments and entries are retained. An application binding is loaded after Manager restarts. Finish the product's own setup and sign-in separately.
+
+The equivalent CLI commands use the same validation and private write path. For example, after starting a local Messaging Workspace on port 8787:
+
+```sh
+soulsteads-agent-manager settings-add-component "$state" --node local --id chat --kind messaging --port 8787 --console-port 7810
+soulsteads-agent-manager settings-add-application "$state" --node local --resource chat --name "Workspace" --url http://127.0.0.1:8787/ --console-port 7810
+soulsteads-agent-manager settings-port-plan --port 7899
+```
+
+Use the actual console port in `--console-port`. For a profile observed by path, supply `--path /absolute/profile/path` instead of or in addition to `--port`. Optional `--agent` associates a logical agent ID. The port plan describes a host-reviewed service change; it does not alter or restart the launcher. See [changing the console port](service.md#change-the-console-port).
