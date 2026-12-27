@@ -2,7 +2,9 @@
 // Invoked by messaging-settings-live.py against disposable loopback services.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const [origin, key] = process.argv.slice(2);
+const [origin] = process.argv.slice(2);
+const key = require('node:fs').readFileSync(0,'utf8').trim();
+let stage = 'browser startup';
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM, chromiumSandbox:process.env.CHROMIUM_NO_SANDBOX !== '1'});
   try {
@@ -10,6 +12,7 @@ const [origin, key] = process.argv.slice(2);
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const errors=[]; page.on('pageerror', error=>errors.push(error.message));
     const button = name => page.getByRole('button',{name,exact:true});
+    stage = 'owner setup and sign-in';
     await page.goto(origin);
     await page.getByLabel('Private setup key').fill(key);
     await page.getByLabel('Username',{exact:true}).fill('fixture-owner');
@@ -20,11 +23,13 @@ const [origin, key] = process.argv.slice(2);
     await page.getByLabel('Password',{exact:true}).fill('disposable messaging settings password');
     await button('Sign in').click(); await page.locator('#shell').waitFor({state:'visible'});
     await button('Menu').click(); await button('Product settings').click();
+    stage = 'empty Gateway inspection';
     await page.getByLabel('Settings machine',{exact:true}).selectOption('remote');
     await page.getByLabel('Settings product',{exact:true}).selectOption('gateway');
     await button('Inspect').click();
     await page.getByText('This product has no managed fields. Use its native setup for other settings.',{exact:true}).waitFor();
     assert.equal(await page.locator('.ss-storage').count(),0);
+    stage = 'Messaging storage recovery';
     await page.getByLabel('Settings product',{exact:true}).selectOption('messaging');
     await button('Inspect').click();
     await page.getByText('The available settings have changed',{exact:true}).waitFor();
@@ -41,4 +46,4 @@ const [origin, key] = process.argv.slice(2);
     assert.deepEqual(errors,[]);
     console.log('Mobile browser: empty Gateway, changed-field recovery and private Messaging edit passed.');
   } finally { await browser.close(); }
-})().catch(error=>{console.error(error);process.exit(1)});
+})().catch(error=>{console.error(`Messaging browser failed during ${stage} (${error.name || 'Error'}).`);process.exit(1)});

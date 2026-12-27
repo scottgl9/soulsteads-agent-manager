@@ -1,7 +1,9 @@
 // Only run by remote-install.py against its disposable loopback SSH fixture.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const [origin, key, destination] = process.argv.slice(2);
+const [origin, destination] = process.argv.slice(2);
+const key = require('node:fs').readFileSync(0,'utf8').trim();
+let stage = 'browser startup';
 (async () => {
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM, chromiumSandbox:process.env.CHROMIUM_NO_SANDBOX !== '1'});
   try {
@@ -10,6 +12,7 @@ const [origin, key, destination] = process.argv.slice(2);
     await page.route('**/*', route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const errors=[]; page.on('pageerror', e=>errors.push(e.message));
     assert.equal((await page.request.get(origin + '/api/remote-install-audit')).status(), 401);
+    stage = 'owner setup and sign-in';
     await page.goto(origin);
     await page.getByLabel('Private setup key').fill(key);
     await page.getByLabel('Username',{exact:true}).fill('fixture-owner');
@@ -22,6 +25,7 @@ const [origin, key, destination] = process.argv.slice(2);
     await page.getByRole('button',{name:'Sign in',exact:true}).click();
     await page.locator('#shell').waitFor({state:'visible'});
     await page.getByRole('button',{name:'Menu',exact:true}).click();
+    stage = 'preferences and storage';
     await page.getByRole('button',{name:'Product settings',exact:true}).click();
     await page.locator('#content').getByLabel('Settings machine', {exact:true}).selectOption('@manager');
     await page.locator('#content').getByLabel('Settings product', {exact:true}).selectOption('manager');
@@ -93,6 +97,7 @@ const [origin, key, destination] = process.argv.slice(2);
     await page.getByRole('button',{name:'View settings audit',exact:true}).click();
     await page.getByText(/remote · router · browser · applied/).waitFor();
     await page.getByRole('button',{name:'Menu',exact:true}).click();
+    stage = 'remote installation';
     await page.getByRole('button',{name:'Software',exact:true}).click();
     const filters=page.getByRole('button',{name:/^Filters/});
     if (await filters.getAttribute('aria-expanded') === 'false') await filters.click();
@@ -108,4 +113,4 @@ const [origin, key, destination] = process.argv.slice(2);
     assert.deepEqual(errors,[]);
     console.log('Remote Messaging browser review and confirmation passed.');
   } finally { await browser.close(); }
-})().catch(error => { console.error(error); process.exitCode=1; });
+})().catch(error => { console.error(`Install browser failed during ${stage} (${error.name || 'Error'}).`); process.exitCode=1; });

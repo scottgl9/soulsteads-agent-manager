@@ -2,7 +2,8 @@
 // Invoked only by workboard-live.py against disposable loopback services.
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
-const [origin, key, first, second] = process.argv.slice(2);
+const [origin, first, second] = process.argv.slice(2);
+let stage = "browser startup";
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: process.env.CHROMIUM_NO_SANDBOX !== "1" });
   try {
@@ -10,6 +11,10 @@ const [origin, key, first, second] = process.argv.slice(2);
     page.setDefaultTimeout(12000);
     await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
     const errors = []; page.on("pageerror", error => errors.push(error.message));
+    const commands = require("node:readline").createInterface({input:process.stdin})[Symbol.asyncIterator]();
+    const key = (await commands.next()).value;
+    assert(/^[0-9a-f]{64}$/.test(key || ""));
+    stage = "owner setup and sign-in";
     await page.goto(origin);
     await page.getByLabel("Private setup key").fill(key);
     await page.getByLabel("Username", {exact:true}).fill("fixture-owner");
@@ -23,14 +28,15 @@ const [origin, key, first, second] = process.argv.slice(2);
     await page.locator("#shell").waitFor({state:"visible"});
     await page.getByRole("button", {name:"Menu", exact:true}).click();
     await page.getByRole("button", {name:"Product settings", exact:true}).click();
+    stage = "missing grant and enrollment";
     await page.getByLabel("Settings machine", {exact:true}).selectOption("local");
     await page.getByLabel("Settings product", {exact:true}).selectOption("workboard");
-    const commands = require("node:readline").createInterface({input:process.stdin})[Symbol.asyncIterator]();
     await page.getByRole("button", {name:"Inspect", exact:true}).click();
     await page.getByText(/Settings are unavailable.*host grant/i).waitFor();
     console.log("NO_GRANT");
     assert.equal((await commands.next()).value, "enrolled");
     await page.getByRole("button", {name:"Inspect", exact:true}).click();
+    stage = "listener review and apply";
     const input = page.getByLabel("Loopback web port (restart required)", {exact:true});
     assert.equal(await input.inputValue(), first);
     await input.fill(second);
@@ -42,6 +48,7 @@ const [origin, key, first, second] = process.argv.slice(2);
     await page.getByRole("button", {name:"Menu", exact:true}).click();
     await page.getByRole("button", {name:"Overview", exact:true}).click();
     await page.getByText("TCP open", {exact:true}).first().waitFor();
+    stage = "offline and reconnect";
     console.log("READY");
     assert.equal((await commands.next()).value, "offline");
     await page.locator("#refresh").click();
@@ -53,4 +60,4 @@ const [origin, key, first, second] = process.argv.slice(2);
     assert.deepEqual(errors, []);
     console.log("ONLINE");
   } finally { await browser.close(); }
-})().catch(error => { console.error(error); process.exitCode = 1; });
+})().catch(error => { console.error(`Workboard browser failed during ${stage} (${error.name || "Error"}).`); process.exit(1); });

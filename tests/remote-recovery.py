@@ -117,13 +117,14 @@ LogLevel ERROR
             sshd=start_sshd()
         destination=base/f'browser-{width}'; destination.mkdir(mode=0o700); policy.write_text(policy_text(destination))
         browser_env=dict(env,NODE_PATH=os.environ['NODE_PATH'],CHROMIUM=os.environ['CHROMIUM'],CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'),SCREENSHOT_DIR=os.environ.get('SCREENSHOT_DIR',''),TMPDIR='/tmp')
-        browser=subprocess.Popen([node,str(pathlib.Path(__file__).with_name('remote-recovery.cjs')),origin,key,'yes' if index==0 else 'no',str(width),'before-dispatch' if index==0 else 'lost-reply'],env=browser_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);children.append(browser)
+        browser=subprocess.Popen([node,str(pathlib.Path(__file__).with_name('remote-recovery.cjs')),origin,'yes' if index==0 else 'no',str(width),'before-dispatch' if index==0 else 'lost-reply'],env=browser_env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,bufsize=1);children.append(browser)
+        browser.stdin.write(key+'\n'); browser.stdin.flush()
         def step(expected, command=None):
             if command: browser.stdin.write(command+'\n'); browser.stdin.flush()
             ready,_,_=select.select([browser.stdout],[],[],60)
             if not ready:
                 stop(browser)
-                raise RuntimeError('browser recovery fixture timed out: ' + browser.stderr.read())
+                raise RuntimeError(f'browser recovery fixture timed out waiting for {expected} at {width}px: ' + browser.stderr.read())
             line=browser.stdout.readline().strip()
             if line != expected:
                 stop(browser); raise RuntimeError('browser did not reach '+expected+': '+line+browser.stderr.read())

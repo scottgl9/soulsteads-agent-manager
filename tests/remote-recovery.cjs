@@ -2,7 +2,8 @@
 // Invoked by remote-recovery.py against its isolated forced-command SSH host.
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
-const [origin, key, setup, widthText, mode] = process.argv.slice(2);
+const [origin, setup, widthText, mode] = process.argv.slice(2);
+let stage = 'browser startup';
 (async () => {
   const width = Number(widthText);
   const browser = await chromium.launch({executablePath:process.env.CHROMIUM, chromiumSandbox:process.env.CHROMIUM_NO_SANDBOX !== '1'});
@@ -18,7 +19,10 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
       await button(name).click();
     };
     const commands = require('node:readline').createInterface({input:process.stdin})[Symbol.asyncIterator]();
+    const key = (await commands.next()).value;
+    assert(/^[0-9a-f]{64}$/.test(key || ''), 'fixture key missing');
     assert.equal((await page.request.post(origin + '/api/messaging-install/remote/reconcile', {headers:{Origin:origin},data:{ticket:'00000000-0000-0000-0000-000000000000'}})).status(), 401);
+    stage = 'owner setup and sign-in';
     await page.goto(origin);
     if (setup === 'yes') {
       await page.getByLabel('Private setup key').fill(key);
@@ -32,6 +36,7 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
     await page.getByLabel('Password',{exact:true}).fill('disposable recovery password 12345');
     await button('Sign in').click();
     await page.locator('#shell').waitFor({state:'visible'});
+    stage = 'offline host guidance';
     await menu('Software');
     const filters=page.getByRole('button',{name:/^Filters/});
     if (await filters.isVisible() && await filters.getAttribute('aria-expanded') === 'false') await filters.click();
@@ -42,6 +47,7 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
     assert.equal(await button('Check SSH Messaging install',card).isDisabled(),true);
     console.log('OFFLINE');
     assert.equal((await commands.next()).value,'online');
+    stage = 'reconnected host review';
     await button('Refresh').click();
     await page.waitForFunction(() => !document.querySelector('#refresh').disabled);
     await button('Check SSH Messaging install',card).waitFor();
@@ -56,11 +62,13 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
     if (process.env.SCREENSHOT_DIR) await page.screenshot({path:require('node:path').join(process.env.SCREENSHOT_DIR,`remote-review-${width}.png`),fullPage:true});
     console.log('REVIEWED');
     assert.equal((await commands.next()).value,'interrupt');
+    stage = 'interrupted confirmation';
     await button('Confirm Messaging installation',card).click();
     const result=page.locator('#workboard-ssh-installs');
     await result.getByText(/Installation outcome unknown/).waitFor();
     console.log('UNCERTAIN');
     assert.equal((await commands.next()).value,'reconnect');
+    stage = 'receipt recheck';
     const badBinding = await page.evaluate(async () => {
       const headers = {'Authorization':'Bearer ' + sessionStorage.getItem('manager-session'), 'Content-Type':'application/json'};
       const entries = await (await fetch('/api/remote-install-audit',{headers})).json();
@@ -79,6 +87,7 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
       await result.getByText(/Receipt not verified.*reviewed destination/i).waitFor();
     }
     // A reload retains the private audit, including a recheck action for an uncertain attempt.
+    stage = 'audit after reload';
     await page.reload();
     await page.locator('#shell').waitFor({state:'visible'});
     await menu('Software');
@@ -91,6 +100,7 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
     } else {
       await audit.getByText(/receipt_matches.*browser/i).first().waitFor();
     }
+    stage = 'explicit recovery';
     const filter2=page.getByRole('button',{name:/^Filters/});
     if (await filter2.isVisible() && await filter2.getAttribute('aria-expanded') === 'false') await filter2.click();
     await page.locator('#machine option[value="remote"]').waitFor({state:'attached'});
@@ -110,4 +120,4 @@ const [origin, key, setup, widthText, mode] = process.argv.slice(2);
     assert.deepEqual(errors,[]);
     console.log('RECOVERED');
   } finally { await browser.close(); }
-})().catch(error=>{console.error(error);process.exit(1)});
+})().catch(error=>{console.error(`Recovery browser failed during ${stage} (${error.name || 'Error'}).`);process.exit(1)});

@@ -174,7 +174,7 @@ LogLevel ERROR
         browser_tmp = tempfile.mkdtemp(prefix='mb-', dir='/tmp')
         try:
             browser_env = dict(env, TMPDIR=browser_tmp, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'), TEST_PG_PROFILE=os.environ.get('TEST_PG_PROFILE',''))
-            result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-install-browser.cjs')), origin, key, str(installed_web / 'soulsteads-agent-messaging-v0.7.0')], env=browser_env, text=True, capture_output=True, timeout=90)
+            result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-install-browser.cjs')), origin, str(installed_web / 'soulsteads-agent-messaging-v0.7.0')], input=key+'\n', env=browser_env, text=True, capture_output=True, timeout=90)
         finally:
             shutil.rmtree(browser_tmp)
         if result.returncode: raise RuntimeError(result.stdout + result.stderr)

@@ -49,8 +49,9 @@ try:
     children.append(console); origin = console.stdout.readline().strip(); assert origin.startswith('http://127.0.0.1:')
     browser_env = dict(env, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'), SCREENSHOT_DIR=os.environ.get('SCREENSHOT_DIR',''), TMPDIR='/tmp')
     node = shutil.which('node') or '/home/linuxbrew/.linuxbrew/bin/node'
-    browser = subprocess.Popen([node, str(pathlib.Path(__file__).with_name('workboard-live.cjs')), origin, key, str(second), str(third)], env=browser_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
+    browser = subprocess.Popen([node, str(pathlib.Path(__file__).with_name('workboard-live.cjs')), origin, str(second), str(third)], env=browser_env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, bufsize=1)
     children.append(browser)
+    browser.stdin.write(key + '\n'); browser.stdin.flush()
     def browser_step(expected, command=None):
         if command:
             browser.stdin.write(command + '\n'); browser.stdin.flush()

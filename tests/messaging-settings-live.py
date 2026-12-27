@@ -92,7 +92,7 @@ LogLevel ERROR
     origin=console.stdout.readline().strip();assert origin.startswith('http://127.0.0.1:')
     browser_env=dict(env,NODE_PATH=os.environ['NODE_PATH'],CHROMIUM=os.environ['CHROMIUM'],CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'),TMPDIR='/tmp')
     node=shutil.which('node') or '/home/linuxbrew/.linuxbrew/bin/node'
-    browser=subprocess.run([node,str(pathlib.Path(__file__).with_name('messaging-settings-live.cjs')),origin,key],env=browser_env,capture_output=True,text=True,timeout=100)
+    browser=subprocess.run([node,str(pathlib.Path(__file__).with_name('messaging-settings-live.cjs')),origin],input=key+'\n',env=browser_env,capture_output=True,text=True,timeout=100)
     if browser.returncode:raise RuntimeError(browser.stdout+browser.stderr)
     after=json.loads(config.read_text());assert after['agents'][0]['config']['rateLimitSeconds']==17
     assert after['agents'][0]['config']['telegram']['token']=='synthetic-private-token' and after['agents'][0]['config']['acp']['command']=='synthetic-private-command'
