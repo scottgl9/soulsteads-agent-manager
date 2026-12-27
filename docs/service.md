@@ -13,7 +13,7 @@ Use this guide to install the console on your own machine, create its first owne
 | [Package or release archive](packaged-install.md) | Use a particular checksummed artifact. |
 | [Existing or incomplete installation](#existing-or-incomplete-installation) | Preserve a service or state you already have. |
 
-The no-clone installer from current source downloads a pinned **v0.2.0 executable**, rather than compiling. Its installation layout comes from the script you run; the executable determines the sign-in form. Fresh installation of v0.2.0 still uses an access key, not owner enrollment. The current-main installer uses the new shared paths below; service installers bundled in v0.2.0 archives, Debian packages and Homebrew retain their release-era paths. Use the exact paths printed by your installer.
+The standalone installer downloads a pinned **v0.2.0 executable**. The installed version uses access-key sign-in. The current installer uses the shared paths below. Service installers bundled in v0.2.0 archives, Debian packages and Homebrew use their release-era paths. Follow the path and sign-in instructions printed by the installer you run.
 
 ## First install
 
@@ -26,7 +26,12 @@ The no-clone installer from current source downloads a pinned **v0.2.0 executabl
 ### Install
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh | bash)
+(
+  installer=$(mktemp) || exit
+  trap 'rm -f -- "$installer"' EXIT
+  curl -qfsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh -o "$installer" &&
+    bash "$installer"
+)
 ```
 
 The script installs a checksum-pinned release and includes its license and dependency notices in the private installation directory.
@@ -36,14 +41,14 @@ The script installs a checksum-pinned release and includes its license and depen
 - **Installer requirements:** Bash, curl and OpenSSL.
 - **Paths:** an owned, physical home path using letters, digits, `/`, `.`, `_` or `-`; trusted configuration directories; no concurrent setup or configuration changes.
 
-For a source build, clone the [public repository](https://github.com/soulsteads/soulsteads-agent-manager) over HTTPS and run `bash install.sh` there as the same normal user. Building the locked Rust project also requires stable Rust (1.89 or later) and a C compiler. See the [installer](../install.sh).
+To review the script first, save it to a file and run `bash path/to/install.sh` after reviewing it. A copy outside a Manager checkout uses the pinned release. For a source build, clone the [public repository](https://github.com/soulsteads/soulsteads-agent-manager) over HTTPS and run `bash install.sh` from the checkout. This path requires stable Rust (1.89 or later) and a C compiler. Use `bash install.sh --release` to select the pinned release from inside the checkout.
 
 ### What gets started
 
 - **Linux:** requires a running systemd user manager. Installs `soulsteads-agent-manager.service` under `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`. The installer checks that this directory is in the running user manager’s unit search path before writing files. If that check fails, make sure your shell and the user manager agree on `XDG_CONFIG_HOME`. After writing the unit, the installer refuses to enable or start it if systemd reports any drop-ins or cannot confirm that none apply. It leaves the unit, state and overrides intact for review. On success the service starts now and when the user manager starts. The installer does not enable lingering.
 - **macOS:** run from a logged-in desktop session. Installs `~/Library/LaunchAgents/com.soulsteads.agent-manager.plist` and loads it into your GUI session. It starts again at login. This runs Manager itself; it does not grant Manager control of other LaunchAgents.
 
-Use `bash install.sh --port 8770` to pick a different loopback port (1024–65535). Already have a compatible build? `bash install.sh --binary "$(command -v soulsteads-agent-manager)"` copies that trusted binary instead of compiling. Updating the original later does not change the service copy.
+Use `bash install.sh --port 8770` to pick a different loopback port (1024–65535). To use a trusted CLI you already installed in the shared bin directory, run `bash install.sh --binary "$HOME/.soulsteads/bin/soulsteads-agent-manager"`. For Homebrew, a Debian package or a source build, pass the absolute path to that executable. The service runs the copy in the shared bin directory. Follow the [service upgrade guide](#existing-or-incomplete-installation) to update it.
 
 For a release archive or Debian package, follow the [packaged install guide](packaged-install.md).
 
@@ -51,9 +56,9 @@ For a release archive or Debian package, follow the [packaged install guide](pac
 
 An error about the systemd user session means the installer could not reach your user service manager. It has not installed anything at that point. Start a normal login session and try `systemctl --user show -p UnitPath` as the same user. If it still errors, use a machine or session with systemd user services configured for the persistent service.
 
-For evaluation in a container, SSH-only session, or other environment without a user service manager, install the CLI only (Homebrew or a release archive) and run the console in the foreground with a private state directory. Follow [Start the web console](operations.md#start-the-web-console); that path does not create a login service, and stopping the foreground process stops Manager.
+For a container, SSH-only session or a local trial, use the first-install download block and change the last line to `bash "$installer" --prepare`. This installs the CLI and creates a private local configuration. Run the printed `serve` command to start Manager in that terminal. Open the printed address after startup and follow the sign-in prompt. Ctrl-C stops Manager. Use the same `serve` command to start it again.
 
-On macOS, run the installer in Terminal from your logged-in desktop, not an SSH-only login with no desktop session. The same CLI-only foreground path is available for evaluation.
+On macOS, run the default service installer from Terminal in your logged-in desktop session. The `--prepare` option also works over SSH. To run the console elsewhere, use the [private SSH tunnel](#first-sign-in) from your browser's machine.
 
 ### Homebrew (macOS and Linux)
 
@@ -199,6 +204,34 @@ launchctl kickstart -k "gui/$(id -u)/com.soulsteads.agent-manager"
 ```
 
 To unload for this session: `launchctl bootout "gui/$(id -u)/com.soulsteads.agent-manager"`. Move the plist out of `~/Library/LaunchAgents` to prevent login startup. To resume, restore the file and run `launchctl bootstrap "gui/$(id -u)" "$HOME/Library/LaunchAgents/com.soulsteads.agent-manager.plist"`.
+
+### Change the console port
+
+Choose an unused loopback port from 1024 to 65535 and record the current
+port. Wait for outstanding Manager actions to finish. Save private copies
+of the active service definition and the Manager state directory's
+`node.toml`. Use the paths from your installation.
+
+1. Stop Manager. On Linux, run `systemctl --user stop soulsteads-agent-manager.service`.
+   On macOS, unload its LaunchAgent with the `launchctl bootout` command
+   above. For a foreground console, press Ctrl-C in its terminal.
+2. In `node.toml`, update the port of the local resource with `kind = "manager"`
+   for this console. Keep the existing state directory and other resources.
+3. Update the service's `--port` argument to the same value. On Linux, inspect
+   `systemctl --user cat soulsteads-agent-manager.service` to find the
+   effective `ExecStart`, edit its owning unit file and run
+   `systemctl --user daemon-reload`. On macOS, edit the number after
+   `--port` in the plist's `ProgramArguments` array and run
+   `plutil -lint "$HOME/Library/LaunchAgents/com.soulsteads.agent-manager.plist"`.
+   For a foreground console, change the argument in your usual `serve` command.
+4. Start Manager using `systemctl --user start soulsteads-agent-manager.service`,
+   the `launchctl bootstrap` command above, or the updated foreground command.
+   Open `http://127.0.0.1` with the new port, sign in, and confirm that the
+   console resource is online. Update any SSH tunnel and browser bookmark.
+
+If Manager fails to start, restore both saved files and start it on the old
+port. On Linux, run `daemon-reload` after restoring the unit file. On macOS,
+unload a partially loaded job before restoring and bootstrapping the plist.
 
 ## Existing or incomplete installation
 

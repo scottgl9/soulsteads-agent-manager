@@ -57,10 +57,15 @@ Open an agent to see its registered resources grouped by machine. This example s
 <a id="start-the-web-console"></a>
 ## Quickstart
 
-**Bash** installs the checksum-pinned release and starts your private web console. Run it as your own user, not with `sudo`. [Inspect the installer](install.sh) · [System requirements](docs/service.md#first-install)
+Install the checksum-pinned release and start a private local web console. Run this as your own user. [Inspect the installer](install.sh) · [System requirements](docs/service.md#first-install)
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh | bash)
+(
+  installer=$(mktemp) || exit
+  trap 'rm -f -- "$installer"' EXIT
+  curl -qfsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh -o "$installer" &&
+    bash "$installer"
+)
 ```
 
 Open the printed address in a browser on the same machine and follow the prompt you see:
@@ -73,10 +78,17 @@ See [first sign-in and remote access](docs/service.md#first-sign-in) for more de
 
 **First success:** sign in, open **Machines**, and look for **local** with its **console** resource. This confirms the console is running, not that an agent is enrolled or ready.
 
-**Install the CLI only** if you don't want to start a service yet. Bash downloads the same published Manager release as Homebrew, without a checkout or a compiler:
+For a local console in a container or without a desktop or systemd user session, [prepare Manager and start it in the foreground](docs/service.md#if-the-service-installer-cannot-start).
+
+**Install the CLI only** with the same published Manager release as Homebrew, without a checkout or compiler.
 
 ```bash
-(set -o pipefail; curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/scripts/install-release.sh | bash)
+(
+  installer=$(mktemp) || exit
+  trap 'rm -f -- "$installer"' EXIT
+  curl -qfsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/scripts/install-release.sh -o "$installer" &&
+    bash "$installer"
+)
 ```
 
 Follow the printed PATH instructions if needed. Or install with Homebrew:

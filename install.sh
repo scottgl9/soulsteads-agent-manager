@@ -9,13 +9,16 @@ install_manager() (
     fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
     usage() {
         cat <<'HELP'
-Usage: bash install.sh [--port PORT] [--binary /absolute/path/to/soulsteads-agent-manager]
+Usage: bash install.sh [--prepare] [--port PORT] [--release | --binary /absolute/path/to/soulsteads-agent-manager]
 
-Install a verified release when streamed to Bash, build this checkout with
-Cargo, or copy an explicitly selected Manager binary.
+Install a verified release from a download, build a source checkout with
+Cargo, or copy an explicitly selected Manager binary. Use --release to
+install the pinned release even from a source checkout.
 Create private configuration/state in ~/.soulsteads/manager, install commands
 under ~/.soulsteads/bin, and start a per-user service
 on Linux (systemd) or macOS (LaunchAgent). Listens on 127.0.0.1:7810 by default.
+Use --prepare to print a foreground startup command without registering or
+starting a service.
 No sudo, agent discovery, remote registration or service control grants.
 Existing installations are never overwritten. See docs/service.md for maintenance.
 HELP
@@ -23,14 +26,19 @@ HELP
     name=soulsteads-agent-manager
     port=7810
     binary=''
+    force_release=0
+    prepare=0
     while (( $# )); do
         case $1 in
             -h|--help) usage; exit 0 ;;
             --port) port=${2:?missing port}; shift 2 ;;
             --binary) binary=${2:?missing binary path}; shift 2 ;;
+            --release) force_release=1; shift ;;
+            --prepare) prepare=1; shift ;;
             *) fail "Unknown argument: $1" ;;
         esac
     done
+    [[ $force_release == 0 || -z $binary ]] || fail 'Choose either --release or --binary.'
     (( EUID != 0 )) || fail 'Run as your normal user, not with sudo.'
     if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1024 || port > 65535 )); then
         fail 'Use a port from 1024 to 65535.'
@@ -81,7 +89,10 @@ HELP
     for tool in openssl curl; do command -v "$tool" >/dev/null || fail "Install $tool first."; done
     service_guide=https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/service.md#if-the-service-installer-cannot-start
     platform=$(uname -s)
-    case $platform in
+    [[ $platform == Linux || $platform == Darwin ]] || fail 'Supported platforms: Linux and macOS.'
+    file=''
+    service_preflight() {
+        case $platform in
         Linux)
             unit=$name.service
             dir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
@@ -90,7 +101,7 @@ HELP
             command -v systemctl >/dev/null ||
                 fail "This Linux installer needs systemd to start a user service. See $service_guide"
             load=$(systemctl --user show -p LoadState --value "$unit") ||
-                fail "No usable systemd user session. Try again from a normal login shell on the machine where Manager will run, without sudo. Nothing was installed. For CLI-only or foreground evaluation, see $service_guide"
+                fail "No usable systemd user session. Try again from a normal login shell on the machine where Manager will run, without sudo. Nothing was installed. For foreground evaluation, rerun with --prepare. See $service_guide"
             [[ $load == not-found ]] || fail "Existing unit: $unit"
             unit_paths=$(systemctl --user show -p UnitPath --value && printf '|') ||
                 fail 'Could not read UnitPath from the running systemd user manager.'
@@ -107,47 +118,64 @@ HELP
             dir=$HOME/Library/LaunchAgents
             file=$dir/$label.plist
             launchctl print "$domain" >/dev/null ||
-                fail "No macOS desktop session for this user. Run this from Terminal while signed in to the desktop. Nothing was installed. For CLI-only or foreground evaluation, see $service_guide"
+                fail "No macOS desktop session for this user. Run this from Terminal while signed in to the desktop. Nothing was installed. For foreground evaluation, rerun with --prepare. See $service_guide"
             if launchctl print "$domain/$label" >/dev/null 2>&1; then fail "Existing job: $label"; fi
             ;;
-        *) fail 'Supported platforms: Linux with systemd and macOS with launchd.' ;;
-    esac
-    [[ ! -e $file && ! -L $file ]] || fail "Refusing to replace $file"
+        esac
+        [[ ! -e $file && ! -L $file ]] || fail "Refusing to replace $file"
+    }
+    if [[ $prepare == 0 ]]; then service_preflight; fi
     if ( : >/dev/tcp/127.0.0.1/"$port" ) 2>/dev/null; then fail "Port $port is in use; choose --port PORT."; fi
 
     release=''
     if [[ -z $binary ]]; then
-        build=$(mktemp -d "${TMPDIR:-/tmp}/manager-build.XXXXXXXX")
-        trap 'rm -rf -- "$build"' EXIT
-        if [[ -z $script_path ]]; then
+        source_dir=''
+        if [[ -n $script_path && $force_release == 0 ]]; then
+            source_dir=$(cd -- "$(dirname "$script_path")" && pwd -P)
+        fi
+        if [[ -n $source_dir && -f $source_dir/Cargo.toml ]] &&
+            grep -Fxq "name = \"$name\"" "$source_dir/Cargo.toml"; then
+            command -v cargo >/dev/null || fail 'Install stable Rust, use --release, or specify --binary.'
+            [[ -f $source_dir/Cargo.lock ]] || fail 'Run install.sh from a complete checkout or use --release.'
+            build=$(mktemp -d "${TMPDIR:-/tmp}/manager-build.XXXXXXXX")
+            trap 'rm -rf -- "$build"' EXIT
+            (cd -- "$source_dir" && cargo build --release --locked --target-dir "$build" --bin "$name")
+            binary=$build/release/$name
+        else
             # Keep this version and its exact platform digests in sync with the tap.
             version=0.2.0
             case "$platform:$(uname -m)" in
-                Linux:aarch64) target=linux-aarch64; digest=52b5c415b0681326f94d2474ae7510d6c6db7727a0e8ad0b68e8d1b47de960f8 ;;
+                Linux:aarch64|Linux:arm64) target=linux-aarch64; digest=52b5c415b0681326f94d2474ae7510d6c6db7727a0e8ad0b68e8d1b47de960f8 ;;
                 Linux:x86_64) target=linux-x86_64; digest=ed6a8909dd91202e614bde276e9f262c8b04ba536f5a14aa838315c5ee4ec511 ;;
                 Darwin:arm64) target=macos-arm64; digest=d1d8066027a811296483696d458a0c98e1b42fdd6aea14ab670b647f0307bce3 ;;
                 Darwin:x86_64) target=macos-x86_64; digest=c5e6e61624dcd4f1ba2a1e711589e8701d6014ec689e936d7a6ee12a1e1a28d6 ;;
                 *) fail 'No release archive for this architecture; build from a checkout.' ;;
             esac
+            if [[ $platform == Linux ]]; then
+                requirement='The Linux archive requires glibc 2.39 or newer. Use a compatible host or build from a checkout and supply --binary.'
+                glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || fail "$requirement"
+                [[ $glibc =~ ^glibc[[:space:]]+([0-9]{1,2})\.([0-9]{1,3})(\.[0-9]+)?$ ]] ||
+                    fail "$requirement"
+                (( 10#${BASH_REMATCH[1]} > 2 || (10#${BASH_REMATCH[1]} == 2 && 10#${BASH_REMATCH[2]} >= 39) )) ||
+                    fail "$requirement"
+            fi
+            build=$(mktemp -d "${TMPDIR:-/tmp}/manager-build.XXXXXXXX")
+            trap 'rm -rf -- "$build"' EXIT
             bundle=$name-v$version-$target
             archive=$build/$bundle.tar.gz
+            printf 'Downloading Agent Manager v%s (%s)…\n' "$version" "$target" >&2
             curl -q --fail --silent --show-error --location --proto '=https' \
-                --proto-redir '=https' --connect-timeout 15 --max-time 180 \
+                --proto-redir '=https' --connect-timeout 15 --max-time 180 --retry 2 \
                 "https://github.com/soulsteads/soulsteads-agent-manager/releases/download/v$version/$bundle.tar.gz" \
-                -o "$archive" || fail 'Could not download the pinned Manager release.'
+                -o "$archive" || fail 'Could not download the pinned Manager release. Check your connection and retry.'
             actual=$(openssl dgst -sha256 -r "$archive")
             [[ ${actual%% *} == "$digest" ]] || fail 'Manager release checksum did not match.'
-            tar -xzf "$archive" -C "$build"
+            (unset TAR_OPTIONS; tar -xzf "$archive" -C "$build") ||
+                fail 'Could not extract the verified Manager release.'
             release=$build/$bundle
             binary=$release/bin/$name
             [[ -f $release/LICENSE && -f $release/NOTICE && -d $release/dependency-notices ]] ||
                 fail 'The release archive is missing its notices.'
-        else
-            command -v cargo >/dev/null || fail 'Install stable Rust or use --binary.'
-            source_dir=$(cd "$(dirname "$script_path")" && pwd -P)
-            [[ -f $source_dir/Cargo.lock ]] || fail 'Run install.sh from a complete checkout.'
-            (cd "$source_dir" && cargo build --release --locked --target-dir "$build" --bin "$name")
-            binary=$build/release/$name
         fi
     fi
     [[ $binary = /* && -f $binary && -x $binary ]] || fail 'Choose an absolute executable path.'
@@ -165,7 +193,7 @@ HELP
         check_dir "$shared"
     done
     mkdir -m 700 "$state"
-    trap 'printf "Setup incomplete. Inspect %s and %s before retrying. See docs/service.md.\n" "$state" "$file" >&2' ERR
+    trap 'printf "Setup incomplete. Inspect %s before retrying. See docs/service.md.\n" "$state${file:+ and $file}" >&2' ERR
     if [[ ! -e $exe && ! -L $exe ]]; then
         # Publish exclusively from the private bin directory. A concurrent
         # install cannot replace an existing command.
@@ -197,6 +225,34 @@ HELP
     printf 'id = "local"\n[[resource]]\nid = "console"\nkind = "manager"\nport = %s\n' "$port" > "$state/node.toml"
     verify_exe
     printf '%s\n' '{"op":"inventory","node":"local"}' | "$exe" node "$state/node.toml" >/dev/null
+    url=http://127.0.0.1:$port
+    print_sign_in() {
+        if [[ -f $state/owner-enrollment-required ]]; then
+            printf 'Open %s/ to create your account. On the Manager host, run:\n' "$url"
+            printf '  %s account-enrollment %s\n' "$exe" "$state"
+            printf 'Enter the one-time code in the web UI. For terminal setup: %s account-setup %s\n' "$exe" "$state"
+        elif [[ -f $state/owner-setup-required ]]; then
+            printf 'Open %s/ to create your account. The private setup key is stored in %s/key.\n' "$url" "$state"
+            printf 'For local terminal setup: %s account-setup %s\n' "$exe" "$state"
+        else
+            printf 'Open %s/\nSign in with the key stored in %s/key. Keep it private.\n' "$url" "$state"
+        fi
+    }
+    print_path_hint() {
+        case ":$PATH:" in
+            *":$bin:"*) ;;
+            *)
+                # shellcheck disable=SC2016
+                printf 'Use short command names: export PATH=%q:"$PATH"\n' "$bin"
+                ;;
+        esac
+    }
+    if [[ $prepare == 1 ]]; then
+        printf 'Prepared %s\nTo start Manager in this terminal, run:\n  %q serve %q --port %s\n' "$state" "$exe" "$state" "$port"
+        print_sign_in
+        print_path_hint
+        exit 0
+    fi
     mkdir -p "$dir"
     # Exclusive creation: even a concurrent first install must not replace a unit.
     set -C
@@ -247,7 +303,6 @@ PLIST
         job_pid() { launchctl print "$domain/$label" | awk '$1 == "pid" && $2 == "=" {print $3}'; }
     fi
     set +C
-    url=http://127.0.0.1:$port
     status_is() {
         local actual
         actual=$(curl -q --noproxy '*' -s --max-time 2 -o /dev/null -w '%{http_code}' "$url$1") &&
@@ -259,18 +314,9 @@ PLIST
             sleep 4
             if final_pid=$(job_pid) && [[ $final_pid == "$pid" ]] &&
                 status_is / 200 && status_is /api/fleet 401; then
-                if [[ -f $state/owner-enrollment-required ]]; then
-                    printf 'Open %s/ to create your account. On the Manager host, run:\n' "$url"
-                    printf '  %s account-enrollment %s\n' "$exe" "$state"
-                    printf 'Enter the one-time code in the web UI. For terminal setup: %s account-setup %s\n' "$exe" "$state"
-                elif [[ -f $state/owner-setup-required ]]; then
-                    printf 'Open %s/ to create your account. The private setup key is stored in %s/key.\n' "$url" "$state"
-                    printf 'For local terminal setup: %s account-setup %s\n' "$exe" "$state"
-                else
-                    printf 'Open %s/\nSign in with the key stored in %s/key. Keep it private.\n' "$url" "$state"
-                fi
+                print_sign_in
                 printf 'Installed %s\nService: %s\n' "$exe" "$file"
-                case :$PATH: in *":$bin:"*) ;; *) printf 'Use short command names: export PATH=%q:"$PATH"\n' "$bin";; esac
+                print_path_hint
                 exit 0
             fi
         fi

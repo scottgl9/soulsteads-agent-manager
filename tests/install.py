@@ -432,7 +432,7 @@ def test_relative_checkout_ignores_cdpath():
         shadow = home / 'shadow' / NAME
         for directory in (checkout, shadow):
             directory.mkdir(parents=True)
-            for file in ('install.sh', 'Cargo.lock'):
+            for file in ('install.sh', 'Cargo.toml', 'Cargo.lock'):
                 (directory / file).write_bytes((ROOT / file).read_bytes())
         env['CDPATH'] = str(shadow.parent)
         before = set(home.rglob('*'))
@@ -467,15 +467,13 @@ def test_no_login_session():
 
 def test_documented_download():
     public_url = 'https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh'
-    command = f'(set -o pipefail; curl -fsSL {public_url} | bash)'
-    for doc in ('README.md', 'docs/service.md'):
-        assert (ROOT / doc).read_text().splitlines().count(command) == 1, doc
     cli_url = public_url.replace('/main/install.sh', '/main/scripts/install-release.sh')
-    cli_command = command.replace(public_url, cli_url)
-    assert (ROOT / 'README.md').read_text().splitlines().count(cli_command) == 1
-    source = (ROOT / 'install.sh').read_bytes()
-    assert source.endswith(b'\n}\n'), "Installer invocation must be guarded through EOF"
-    incomplete = source[:-2]
+    snippets = []
+    for doc, url in (('README.md', public_url), ('docs/service.md', public_url), ('README.md', cli_url)):
+        blocks = [part.split('\n```', 1)[0] for part in (ROOT / doc).read_text().split('```bash\n')[1:]]
+        matches = [block for block in blocks if url in block]
+        assert len(matches) == 1, (doc, url)
+        snippets.append((url, matches[0]))
 
     class InstallerDownload(BaseHTTPRequestHandler):
         def do_GET(self):
@@ -485,8 +483,7 @@ def test_documented_download():
                 self.end_headers()
                 return
             late_failure = self.path == '/late-failure'
-            marker = b'printf executed > "$HOME/installer-executed"\n'
-            payload = incomplete if late_failure else marker
+            payload = b'printf executed > "$HOME/installer-executed"\n'
             self.send_response(200)
             self.send_header('Content-Length', str(len(payload) + int(late_failure)))
             self.end_headers()
@@ -505,30 +502,31 @@ def test_documented_download():
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
 
-        def invoke(route, snippet=command):
-            url = f'http://127.0.0.1:{server.server_port}/{route}'
-            return subprocess.run(['/bin/bash', '-c', snippet.replace(cli_url, url).replace(public_url, url)], env=env,
+        def invoke(route, url, snippet):
+            local_url = f'http://127.0.0.1:{server.server_port}/{route}'
+            return subprocess.run(['/bin/bash', '-c', snippet.replace(url, local_url)], env=env,
                                   cwd=home, capture_output=True, timeout=45)
 
         try:
-            for snippet in (command, cli_command):
-                result = invoke('empty-failure', snippet)
+            marker = home / 'installer-executed'
+            for url, snippet in snippets:
+                result = invoke('empty-failure', url, snippet)
                 assert result.returncode == 22, result.stderr
                 assert set(home.rglob('*')) == before, 'Empty download left files'
-            result = invoke('late-failure')
-            assert result.returncode != 0 and b'unexpected end of file' in result.stderr, result.stderr
-            assert set(home.rglob('*')) == before, 'Failed download executed Bash or left files'
-            result = invoke('complete')
-            assert result.returncode == 0, result.stderr
-            marker = home / 'installer-executed'
-            assert marker.read_text() == 'executed'
-            assert set(home.rglob('*')) == before | {marker}, 'Temporary download was not removed'
+                result = invoke('late-failure', url, snippet)
+                assert result.returncode == 18, result.stderr
+                assert set(home.rglob('*')) == before, 'Failed download executed Bash or left files'
+                result = invoke('complete', url, snippet)
+                assert result.returncode == 0, result.stderr
+                assert marker.read_text() == 'executed'
+                marker.unlink()
+                assert set(home.rglob('*')) == before, 'Temporary download was not removed'
         finally:
             server.shutdown()
             thread.join()
             if (home / 'pid').exists():
                 os.kill(int((home / 'pid').read_text()), signal.SIGTERM)
-    print('PASS: incomplete download cannot start setup; complete documented pipeline executes')
+    print('PASS: documented commands run only after a complete download and clean up')
 
 
 def test_cli_release():
@@ -562,6 +560,7 @@ def test_cli_release():
 
 def test_streamed_release():
     source = (ROOT / 'install.sh').read_bytes()
+    assert source.endswith(b'\n}\n'), "Installer invocation must be guarded through EOF"
     version = '0.2.0'
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
@@ -654,6 +653,64 @@ def test_streamed_release():
         print('PASS: streamed release; partial/corrupt refusal; live sign-in and repeat refusal')
 
 
+def test_downloaded_prepared_release():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        platform = host_platform.system()
+        env = install_environment(home, platform)
+        for manager in ('systemctl', 'launchctl'):
+            (home / manager).write_text('#!/bin/sh\nprintf unexpected > "$HOME/service-manager-called"\nexit 1\n')
+        installer = home / 'reviewed-install.sh'
+        installer.write_bytes((ROOT / 'install.sh').read_bytes())
+        binary = home / '.soulsteads/bin' / NAME
+        state = home / '.soulsteads/manager'
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        args = ['/bin/bash', installer, '--prepare', '--port', str(port)]
+        if platform == 'Linux':
+            getconf = home / 'getconf'
+            getconf.write_text('#!/bin/sh\nprintf "glibc 2.38\\n"\n')
+            getconf.chmod(0o700)
+            result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15)
+            assert result.returncode != 0 and 'requires glibc 2.39' in result.stderr, result
+            assert not binary.exists() and not state.exists()
+            getconf.unlink()
+        result = subprocess.run(args, env=env, cwd=home, capture_output=True, text=True, timeout=210)
+        assert result.returncode == 0, result.stderr
+        assert subprocess.check_output([binary, '--version'], text=True).strip() == f'{NAME} 0.2.0'
+        assert not (home / 'service-manager-called').exists()
+        assert not (home / '.config').exists() and not (home / 'Library').exists()
+        assert not (home / 'pid').exists()
+        key = (state / 'key').read_text().strip()
+        assert len(key) == 64 and key not in result.stdout + result.stderr
+        before = result.stdout.split('To start Manager in this terminal, run:\n', 1)[1]
+        command = shlex.split(before.splitlines()[0])
+        assert command == [str(binary), 'serve', str(state), '--port', str(port)]
+        url = f'http://127.0.0.1:{port}'
+        request = urllib.request.Request(f'{url}/api/fleet', headers={'Authorization': 'Bearer ' + key})
+        client = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        server = subprocess.Popen(command, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                try:
+                    with client.open(request, timeout=1) as response:
+                        fleet = json.load(response)
+                    assert len(fleet) == 1 and fleet[0]['online']
+                    break
+                except OSError:
+                    if server.poll() is not None:
+                        raise AssertionError('prepared Manager exited')
+                    time.sleep(0.1)
+            else:
+                raise AssertionError('prepared Manager was not ready')
+        finally:
+            server.terminate()
+            server.wait(timeout=10)
+        print('PASS: saved installer prepares and starts the published console without a service manager')
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--streamed-release']:
         test_no_login_session()
@@ -661,6 +718,7 @@ if __name__ == '__main__':
         test_documented_download()
         test_cli_release()
         test_streamed_release()
+        test_downloaded_prepared_release()
         sys.exit()
     test_shared_bin_conflict()
     test_linux_unit_path()
