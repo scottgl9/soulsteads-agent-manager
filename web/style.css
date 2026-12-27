@@ -1474,3 +1474,9 @@ iframe {
 
 /* Owner preference: increase inventory density without changing control size. */
 .compact-inventory .inventory-row { padding-block: 4px; min-height: 48px; }
+
+.product-settings-selectors { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; margin-block: 16px; }
+.product-settings-selectors label { display: grid; gap: 4px; }
+.product-settings-selectors select { min-width: 150px; max-width: 100%; }
+
+.product-settings-form[inert] { opacity: .65; }

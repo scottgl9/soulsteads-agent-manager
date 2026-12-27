@@ -1,0 +1,56 @@
+"use strict";
+// Invoked only by workboard-live.py against disposable loopback services.
+const assert = require("node:assert/strict");
+const { chromium } = require("playwright");
+const [origin, key, first, second] = process.argv.slice(2);
+(async () => {
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: process.env.CHROMIUM_NO_SANDBOX !== "1" });
+  try {
+    const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
+    page.setDefaultTimeout(12000);
+    await page.route("**/*", route => new URL(route.request().url()).origin === origin ? route.continue() : route.abort());
+    const errors = []; page.on("pageerror", error => errors.push(error.message));
+    await page.goto(origin);
+    await page.getByLabel("Private setup key").fill(key);
+    await page.getByLabel("Username", {exact:true}).fill("fixture-owner");
+    await page.getByLabel("Password", {exact:true}).fill("disposable workboard fixture password");
+    await page.getByRole("button", {name:"Create account", exact:true}).click();
+    await page.getByRole("heading", {name:"Sign in", exact:true}).waitFor();
+    await page.waitForTimeout(600);
+    await page.getByLabel("Username", {exact:true}).fill("fixture-owner");
+    await page.getByLabel("Password", {exact:true}).fill("disposable workboard fixture password");
+    await page.getByRole("button", {name:"Sign in", exact:true}).click();
+    await page.locator("#shell").waitFor({state:"visible"});
+    await page.getByRole("button", {name:"Menu", exact:true}).click();
+    await page.getByRole("button", {name:"Product settings", exact:true}).click();
+    await page.getByLabel("Settings machine", {exact:true}).selectOption("local");
+    await page.getByLabel("Settings product", {exact:true}).selectOption("workboard");
+    const commands = require("node:readline").createInterface({input:process.stdin})[Symbol.asyncIterator]();
+    await page.getByRole("button", {name:"Inspect", exact:true}).click();
+    await page.getByText(/Settings are unavailable.*host grant/i).waitFor();
+    console.log("NO_GRANT");
+    assert.equal((await commands.next()).value, "enrolled");
+    await page.getByRole("button", {name:"Inspect", exact:true}).click();
+    const input = page.getByLabel("Loopback web port (restart required)", {exact:true});
+    assert.equal(await input.inputValue(), first);
+    await input.fill(second);
+    await page.getByRole("button", {name:"Review changes", exact:true}).click();
+    await page.getByText(/update its observation port and any application binding/i).waitFor();
+    if (process.env.SCREENSHOT_DIR) await page.screenshot({path:require("node:path").join(process.env.SCREENSHOT_DIR, "manager-workboard-review.png"), fullPage:true});
+    await page.getByRole("button", {name:"Confirm and apply", exact:true}).click();
+    await page.getByText(/Applied. Restart/).waitFor();
+    await page.getByRole("button", {name:"Menu", exact:true}).click();
+    await page.getByRole("button", {name:"Overview", exact:true}).click();
+    await page.getByText("TCP open", {exact:true}).first().waitFor();
+    console.log("READY");
+    assert.equal((await commands.next()).value, "offline");
+    await page.locator("#refresh").click();
+    await page.getByText("TCP unavailable", {exact:true}).first().waitFor();
+    console.log("OFFLINE");
+    assert.equal((await commands.next()).value, "online");
+    await page.locator("#refresh").click();
+    await page.getByText("TCP open", {exact:true}).first().waitFor();
+    assert.deepEqual(errors, []);
+    console.log("ONLINE");
+  } finally { await browser.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });

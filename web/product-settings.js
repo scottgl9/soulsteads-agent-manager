@@ -7,12 +7,13 @@ window.ManagerProductSettings = {
     const status = el("p", "Choose a machine and product, then inspect its host-granted settings.");
     status.setAttribute("role", "status");
     const node = el("select"), product = el("select"), form = el("div"), review = el("div"), storage = el("div");
+    form.className = "product-settings-form";
     let storageView = null;
     node.setAttribute("aria-label", "Settings machine"); product.setAttribute("aria-label", "Settings product");
     const label = (text, control) => { const l = el("label", text); l.append(control); return l; };
     let revision = null, ticket = null, ticketRoute = null, generation = 0;
     const route = () => `product-config/${encodeURIComponent(node.value)}/${encodeURIComponent(product.value)}`;
-    function clear() { storageView?.destroy(); storageView = null; storage.replaceChildren(); generation++; revision = null; if (ticket && ticketRoute) void api(ticketRoute + "/cancel", {ticket}).catch(() => {}); ticket = null; ticketRoute = null; form.replaceChildren(); review.replaceChildren(); }
+    function clear() { storageView?.destroy(); storageView = null; storage.replaceChildren(); generation++; revision = null; form.inert = false; if (ticket && ticketRoute) void api(ticketRoute + "/cancel", {ticket}).catch(() => {}); ticket = null; ticketRoute = null; form.replaceChildren(); review.replaceChildren(); }
     function selectTargetProducts() {
       const own = node.value === "@manager";
       for (const option of product.options) option.disabled = own ? option.value !== "manager" : option.value === "manager";
@@ -50,10 +51,11 @@ window.ManagerProductSettings = {
           const selected = route(), current = generation;
           const result = await api(selected + "/preview", {revision, changes});
           if (current !== generation || selected !== route()) { void api(selected + "/cancel", {ticket: result.ticket}).catch(() => {}); return; }
-          ticket = result.ticket; ticketRoute = selected; review.replaceChildren(el("h3", "Review settings"));
+          ticket = result.ticket; ticketRoute = selected; form.inert = true; const heading = el("h3", "Review settings"); heading.tabIndex = -1; review.replaceChildren(heading);
           for (const change of changes) { const previous = controls.get(change.field).field; const after = result.snapshot.fields.find(f => f.id === change.field); review.append(el("p", `${previous.label}: ${JSON.stringify(previous.value.value)} → ${JSON.stringify(after.value.value)}${previous.restart_required ? " (restart required)" : ""}`)); }
-          review.append(button("Confirm and apply", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { const result = await api(selected + "/apply", {ticket: saved}); if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied(); if (current !== generation || selected !== route()) return; status.textContent = result.outcome === "applied" ? "Applied. Restart the product if required, then inspect again." : "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } catch { if (current !== generation || selected !== route()) return; status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } }), button("Cancel", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { await api(selected + "/cancel", {ticket: saved}); if (current === generation && selected === route()) status.textContent = "Review canceled."; } catch { if (current === generation && selected === route()) status.textContent = "Review expired or could not be canceled."; } }));
-          status.textContent = "Review the proposed values before confirming. The review expires in five minutes.";
+          if (changes.some(change => change.field === "listen_port")) review.append(el("p", "After restarting the product, update its observation port and any application binding in Settings so Manager reconnects to the new listener."));
+          review.append(button("Confirm and apply", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { const result = await api(selected + "/apply", {ticket: saved}); if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied(); if (current !== generation || selected !== route()) return; status.textContent = result.outcome === "applied" ? "Applied. Restart the product if required, then inspect again." : "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } catch { if (current !== generation || selected !== route()) return; status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } }), button("Cancel", async () => { const saved = ticket; ticket = null; form.inert = false; review.replaceChildren(); try { await api(selected + "/cancel", {ticket: saved}); if (current === generation && selected === route()) status.textContent = "Review canceled."; } catch { if (current === generation && selected === route()) status.textContent = "Review expired or could not be canceled."; } }));
+          status.textContent = "Review the proposed values before confirming. The review expires in five minutes."; heading.focus();
         } catch (error) { status.textContent = error.message || "Could not review settings. Inspect again."; }
       }));
     }
@@ -91,9 +93,11 @@ window.ManagerProductSettings = {
         },
       });
     }
-    section.append(el("p", "Only settings explicitly granted by the host are available. Credentials and host paths are never edited here. Other products use their native setup tools."), label("Machine ", node), label("Product ", product), button("Inspect", async () => {
+    const selectors = el("div"); selectors.className = "product-settings-selectors";
+    selectors.append(label("Machine", node), label("Product", product), button("Inspect", async () => {
       clear(); const selected = route(), current = generation; try { const result = await api(selected); if (current !== generation || selected !== route()) return; revision = result.revision; renderFields(result.snapshot, result.editable); mountStorage(selected, current, result.snapshot); status.textContent = "Current host settings loaded."; } catch { status.textContent = "Settings are unavailable. Check the machine, host grant, and Vault session, then inspect again."; }
-    }), status, form, review, storage, auditButton, audit);
+    }));
+    section.append(el("p", "Only settings explicitly granted by the host are available. Credentials and host paths are never edited here. Other products use their native setup tools."), selectors, status, form, review, storage, auditButton, audit);
     out.append(section);
     api("product-config/catalog").then(data => { for (const id of ["@manager", ...data.machines]) { const o = el("option", id === "@manager" ? "This Manager" : id); o.value = id; node.append(o); }  for (const id of data.products) { const o = el("option", names[id] || id); o.value = id; product.append(o); } selectTargetProducts(); }).catch(() => { status.textContent = "Could not load the settings catalog. Sign in and try again."; });
     return clear;
