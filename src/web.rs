@@ -86,7 +86,7 @@ struct PendingNativeReview {
 
 enum NativeReview {
     Local(crate::node::NativeReview),
-    WorkboardSsh {
+    Ssh {
         revision: String,
         vault_session: Option<uuid::Uuid>,
         install_directory: String,
@@ -95,7 +95,7 @@ enum NativeReview {
 
 enum NativeTarget<'a> {
     Local(PathBuf),
-    WorkboardSsh(&'a Machine),
+    Ssh(&'a Machine),
 }
 
 #[derive(serde::Deserialize)]
@@ -126,7 +126,7 @@ fn native_owner_hash(token: &str) -> String {
 fn native_target<'a>(
     app: &'a App,
     node: &str,
-    product: NativeProduct,
+    _product: NativeProduct,
 ) -> Result<NativeTarget<'a>, Code> {
     let machine = app
         .fleet
@@ -135,17 +135,31 @@ fn native_target<'a>(
         .find(|m| m.id == node)
         .ok_or(Code::NOT_FOUND)?;
     if machine.ssh.is_some() || machine.vault_ssh.is_some() {
-        return if product == NativeProduct::Workboard {
-            Ok(NativeTarget::WorkboardSsh(machine))
-        } else {
-            Err(Code::FORBIDDEN)
-        };
+        return Ok(NativeTarget::Ssh(machine));
     }
     machine
         .local
         .clone()
         .map(NativeTarget::Local)
         .ok_or(Code::FORBIDDEN)
+}
+
+async fn remote_native_operation(
+    machine: &Machine,
+    app: &App,
+    session: VaultSession,
+    product: NativeProduct,
+    operation: WorkboardOperation,
+) -> Result<WorkboardOutcome> {
+    if product == NativeProduct::Workboard {
+        machine
+            .workboard_install(&app.paths, app.access(session), operation)
+            .await
+    } else {
+        machine
+            .remote_install(&app.paths, app.access(session), product, operation)
+            .await
+    }
 }
 
 async fn messaging_install_preview(
@@ -196,12 +210,17 @@ async fn native_install_preview_inner(
             let sha = review.binding.archive_sha256.clone();
             (NativeReview::Local(review), sha)
         }
-        NativeTarget::WorkboardSsh(machine) => {
+        NativeTarget::Ssh(machine) => {
             let _permit = permit;
-            let result = machine
-                .workboard_install(&app.paths, app.access(session), WorkboardOperation::Preview)
-                .await
-                .map_err(node_error)?;
+            let result = remote_native_operation(
+                machine,
+                &app,
+                session,
+                product,
+                WorkboardOperation::Preview,
+            )
+            .await
+            .map_err(node_error)?;
             let WorkboardOutcome::Ready {
                 revision,
                 archive_sha256,
@@ -212,7 +231,7 @@ async fn native_install_preview_inner(
             };
             let vault_session = machine.vault_ssh.as_ref().and(session.0);
             (
-                NativeReview::WorkboardSsh {
+                NativeReview::Ssh {
                     revision,
                     vault_session,
                     install_directory,
@@ -236,7 +255,7 @@ async fn native_install_preview_inner(
     let ticket = uuid::Uuid::new_v4();
     let mut response =
         json!({"ticket": ticket, "release":product.version(), "archive_sha256": sha});
-    if let NativeReview::WorkboardSsh {
+    if let NativeReview::Ssh {
         install_directory, ..
     } = &review
     {
@@ -357,10 +376,8 @@ async fn native_install_confirm_inner(
         {
             return Err(Code::CONFLICT);
         }
-        if let (
-            NativeTarget::WorkboardSsh(machine),
-            NativeReview::WorkboardSsh { vault_session, .. },
-        ) = (&target, &expected.review)
+        if let (NativeTarget::Ssh(machine), NativeReview::Ssh { vault_session, .. }) =
+            (&target, &expected.review)
             && *vault_session != machine.vault_ssh.as_ref().and(session.0)
         {
             return Err(Code::CONFLICT);
@@ -401,54 +418,81 @@ async fn native_install_confirm_inner(
             )
         }
         (
-            NativeTarget::WorkboardSsh(_),
-            NativeReview::WorkboardSsh {
+            NativeTarget::Ssh(_),
+            NativeReview::Ssh {
                 revision,
                 install_directory,
                 ..
             },
         ) => {
-            // Finish one bounded dispatch even if the browser disconnects.
+            verify_owner(&app).map_err(|_| Code::UNAUTHORIZED)?;
+            crate::remote_audit::record(
+                app.paths.state(),
+                confirm.ticket,
+                &node,
+                product,
+                &revision,
+                "browser",
+                "requested",
+            )
+            .map_err(storage_error)?;
+            // Finish one bounded dispatch and its audit even if the browser disconnects.
             let outcome = tokio::spawn(async move {
                 let _permit = permit;
-                if verify_owner(&app).is_err() {
-                    return "unconfirmed";
-                }
-                let Ok(NativeTarget::WorkboardSsh(machine)) = native_target(&app, &node, product)
-                else {
-                    return "unconfirmed";
-                };
-                if matches!(
-                    machine
-                        .workboard_install(
-                            &app.paths,
-                            app.access(session),
+                let outcome = if verify_owner(&app).is_err() {
+                    "unconfirmed"
+                } else if let Ok(NativeTarget::Ssh(machine)) = native_target(&app, &node, product) {
+                    if matches!(
+                        remote_native_operation(
+                            machine,
+                            &app,
+                            session,
+                            product,
                             WorkboardOperation::Confirm {
                                 revision: revision.clone()
                             }
                         )
                         .await,
-                    Ok(WorkboardOutcome::Installed { .. })
-                ) {
-                    return "installed";
-                }
-                // Never repeat a mutation or use another grant's current status
-                // to infer this result. Check only the original target binding.
-                if verify_owner(&app).is_ok()
-                    && matches!(
-                        machine
-                            .workboard_install(
-                                &app.paths,
-                                app.access(session),
-                                WorkboardOperation::Reconcile { revision }
+                        Ok(WorkboardOutcome::Installed { .. })
+                    ) {
+                        "installed"
+                    } else if verify_owner(&app).is_ok()
+                        && matches!(
+                            remote_native_operation(
+                                machine,
+                                &app,
+                                session,
+                                product,
+                                WorkboardOperation::Reconcile {
+                                    revision: revision.clone()
+                                }
                             )
                             .await,
-                        Ok(WorkboardOutcome::Reconciled { .. })
-                    )
+                            Ok(WorkboardOutcome::Reconciled { .. })
+                        )
+                    {
+                        "receipt_matches"
+                    } else {
+                        "unconfirmed"
+                    }
+                } else {
+                    "unconfirmed"
+                };
+                if crate::remote_audit::record(
+                    app.paths.state(),
+                    confirm.ticket,
+                    &node,
+                    product,
+                    &revision,
+                    "browser",
+                    outcome,
+                )
+                .is_err()
                 {
-                    return "receipt_matches";
+                    "unconfirmed"
+                } else {
+                    outcome
                 }
-                "unconfirmed"
             })
             .await
             .map_err(storage_error)?;
@@ -500,12 +544,17 @@ async fn native_install_status_inner(
         .map_err(storage_error)?
         .map(|status| Json(status.view()))
         .map_err(node_error),
-        NativeTarget::WorkboardSsh(machine) => {
+        NativeTarget::Ssh(machine) => {
             let _permit = permit;
-            match machine
-                .workboard_install(&app.paths, app.access(session), WorkboardOperation::Status)
-                .await
-                .map_err(node_error)?
+            match remote_native_operation(
+                machine,
+                &app,
+                session,
+                product,
+                WorkboardOperation::Status,
+            )
+            .await
+            .map_err(node_error)?
             {
                 WorkboardOutcome::Status { status } => Ok(Json(status.view())),
                 _ => Err(Code::BAD_GATEWAY),
@@ -876,6 +925,15 @@ struct SettingsUpdate {
     text: String,
 }
 
+async fn remote_install_audit(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<crate::remote_audit::Entry>>, Code> {
+    native_owner(&app, &headers)?;
+    crate::remote_audit::read(app.paths.state())
+        .map(Json)
+        .map_err(storage_error)
+}
 async fn settings_list(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
@@ -1567,6 +1625,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/settings/component", post(settings_component))
         .route("/api/settings/application", post(settings_application))
         .route("/api/settings/{name}", get(settings_get))
+        .route("/api/remote-install-audit", get(remote_install_audit))
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))
         .route("/api/fleet", get(inventory))

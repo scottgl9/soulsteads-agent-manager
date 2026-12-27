@@ -7,7 +7,9 @@ use std::{fs::OpenOptions, io::Read, os::unix::fs::OpenOptionsExt, path::Path};
 
 /// Supported local products with reviewed official Linux release artifacts.
 /// No caller-provided URL, executable, member name or destination leaf.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, Serialize, clap::ValueEnum,
+)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum NativeProduct {
     Messaging,
@@ -474,8 +476,90 @@ struct DirectoryIdentity {
     mode: u32,
 }
 
-pub(crate) fn is_pinned_workboard(digest: &str) -> bool {
-    [WORKBOARD_X86_64.sha256, WORKBOARD_AARCH64.sha256].contains(&digest)
+fn releases(product: NativeProduct) -> [Release; 2] {
+    use NativeProduct::*;
+    match product {
+        Messaging => [X86_64, AARCH64],
+        Workboard => [WORKBOARD_X86_64, WORKBOARD_AARCH64],
+        Router => [ROUTER_X86_64, ROUTER_AARCH64],
+        Harness => [HARNESS_X86_64, HARNESS_AARCH64],
+        Gateway => [GATEWAY_X86_64, GATEWAY_AARCH64],
+        Forge => [FORGE_X86_64, FORGE_AARCH64],
+        Computer => [COMPUTER_X86_64, COMPUTER_AARCH64],
+        Acp => [ACP_X86_64, ACP_AARCH64],
+    }
+}
+
+pub(crate) fn is_pinned_product(product: NativeProduct, digest: &str) -> bool {
+    releases(product)
+        .iter()
+        .any(|release| release.sha256 == digest)
+}
+
+#[derive(Serialize)]
+pub(crate) struct CatalogAsset {
+    architecture: &'static str,
+    asset: &'static str,
+    sha256: &'static str,
+    bytes: u64,
+    url: String,
+}
+
+pub(crate) fn catalog(product: NativeProduct) -> Vec<CatalogAsset> {
+    use NativeProduct::*;
+    let repository = match product {
+        Messaging => "soulsteads-agent-messaging",
+        Workboard => "soulsteads-agent-workboard",
+        Router => "soulsteads-model-router",
+        Harness => "soulsteads-agent-harness",
+        Gateway => "soulsteads-agent-gateway",
+        Forge => "soulsteads-agent-forge",
+        Computer => "soulsteads-agent-computer",
+        Acp => "soulsteads-acp",
+    };
+    releases(product)
+        .into_iter()
+        .zip(["x86_64", "aarch64"])
+        .map(|(release, architecture)| CatalogAsset {
+            architecture,
+            asset: release.asset,
+            sha256: release.sha256,
+            bytes: release.bytes,
+            url: format!(
+                "https://github.com/soulsteads/{repository}/releases/download/{}/{}",
+                product.version(),
+                release.asset
+            ),
+        })
+        .collect()
+}
+
+#[derive(Serialize)]
+pub(crate) struct StagedArtifact {
+    inspection: Inspection,
+    staged_path: std::path::PathBuf,
+}
+
+/// Verify the pinned release before exclusively publishing a private staging copy.
+pub(crate) fn stage(product: NativeProduct, archive: &Path, root: &Path) -> Result<StagedArtifact> {
+    use std::io::Write;
+    let release = target(product)?;
+    let root = root.canonicalize()?;
+    crate::owner::private_root(&root)?;
+    let destination = root.join(release.asset);
+    crate::settings::check_ancestors(&destination)?;
+    let (inspection, bytes) = read_verified(archive, release)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(&root)?;
+    temporary.write_all(&bytes)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(&destination)
+        .context("staging destination exists or cannot be published")?;
+    std::fs::File::open(&root)?.sync_all()?;
+    Ok(StagedArtifact {
+        inspection,
+        staged_path: destination,
+    })
 }
 
 pub(crate) fn reconcile_install(

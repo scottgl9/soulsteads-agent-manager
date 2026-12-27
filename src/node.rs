@@ -34,6 +34,11 @@ struct Policy {
     messaging_install_observation: Option<crate::messaging_artifact::ObservationPolicy>,
     workboard_ssh_install: Option<crate::messaging_artifact::ObservationPolicy>,
     #[serde(default)]
+    remote_install: std::collections::HashMap<
+        crate::messaging_artifact::NativeProduct,
+        crate::messaging_artifact::ObservationPolicy,
+    >,
+    #[serde(default)]
     native_install: std::collections::HashMap<
         crate::messaging_artifact::NativeProduct,
         crate::messaging_artifact::ObservationPolicy,
@@ -120,6 +125,11 @@ pub enum Request {
     },
     WorkboardInstall {
         node: String,
+        request: workboard_install::Operation,
+    },
+    RemoteInstall {
+        node: String,
+        product: crate::messaging_artifact::NativeProduct,
         request: workboard_install::Operation,
     },
     HermesSkillstorePlugin {
@@ -523,6 +533,7 @@ pub(crate) fn offline_admin_inventory_ids(text: &str, node: &str) -> Result<Hash
             && policy.skillstore_install.is_none()
             && policy.messaging_install_observation.is_none()
             && policy.workboard_ssh_install.is_none()
+            && policy.remote_install.is_empty()
             && policy.native_install.is_empty()
             && policy.hermes_skillstore_plugin.is_empty()
             && policy.skillstore_backup.is_empty()
@@ -680,6 +691,13 @@ fn validate(policy: &Policy, node: &str) -> Result<()> {
     }
     if let Some(observation) = &policy.workboard_ssh_install {
         observation.validate()?;
+    }
+    for (product, grant) in &policy.remote_install {
+        ensure!(
+            *product != crate::messaging_artifact::NativeProduct::Workboard,
+            "use workboard_ssh_install for Workboard"
+        );
+        grant.validate()?;
     }
     for (product, grant) in &policy.native_install {
         ensure!(
@@ -992,7 +1010,8 @@ pub async fn dispatch(file: &Path, request: Request) -> Result<Reply> {
         | Request::SkillstoreInstall { .. }
         | Request::HermesSkillstorePlugin { .. }
         | Request::SkillstoreBackup { .. }
-        | Request::WorkboardInstall { .. } => {
+        | Request::WorkboardInstall { .. }
+        | Request::RemoteInstall { .. } => {
             anyhow::bail!("expected an inventory or service request")
         }
     };
@@ -1015,7 +1034,8 @@ pub async fn dispatch(file: &Path, request: Request) -> Result<Reply> {
         | Request::SkillstoreInstall { .. }
         | Request::HermesSkillstorePlugin { .. }
         | Request::SkillstoreBackup { .. }
-        | Request::WorkboardInstall { .. } => unreachable!(),
+        | Request::WorkboardInstall { .. }
+        | Request::RemoteInstall { .. } => unreachable!(),
         Request::Act {
             id,
             action,

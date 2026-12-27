@@ -18,7 +18,7 @@ async function main() {
     if (await filters.getAttribute("aria-expanded") === "false") await filters.click();
     await page.locator('#machine option[value="fixture-remote"]').waitFor({ state: "attached" });
     await page.getByLabel("Machine", { exact: true }).selectOption("fixture-remote");
-    assert.equal(await page.getByRole("button", { name: "Check local Model Router install" }).isDisabled(), true);
+    assert.equal(await page.getByRole("button", { name: "Check SSH Model Router install" }).isEnabled(), true);
     const inspect = page.getByRole("button", { name: "Check SSH Workboard install" });
     const review = page.getByRole("button", { name: "Review Workboard installation" });
     const confirm = page.getByRole("button", { name: "Confirm Workboard installation" });

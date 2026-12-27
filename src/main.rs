@@ -17,6 +17,7 @@ mod policy_edit;
 #[cfg(all(test, feature = "readiness-projection-pilot"))]
 mod readiness_projection;
 mod recovery;
+mod remote_audit;
 mod settings;
 mod skillstore_backup;
 mod skillstore_install;
@@ -35,6 +36,29 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Show recent remote installation confirmation audit records.
+    RemoteInstallAudit { root: PathBuf },
+    /// List the fixed official asset URLs and checksums for a supported product.
+    RemoteInstallCatalog {
+        product: messaging_artifact::NativeProduct,
+    },
+    /// Verify an official archive and stage it exclusively in a private host directory.
+    StageNativeArtifact {
+        product: messaging_artifact::NativeProduct,
+        archive: PathBuf,
+        root: PathBuf,
+    },
+    /// Operate one host-approved, pinned native release over enrolled restricted SSH.
+    RemoteInstall {
+        /// Private Manager state directory containing the enrolled SSH machine.
+        root: PathBuf,
+        /// Machine ID from Manager inventory.
+        node: String,
+        /// Fixed reviewed product; the remote host chooses the staged archive and destination.
+        product: messaging_artifact::NativeProduct,
+        #[command(subcommand)]
+        operation: RemoteInstallCommand,
+    },
     /// Print a local, observation-only node policy from Hermes config markers.
     HermesPlan {
         node: String,
@@ -158,9 +182,123 @@ enum Command {
         port: u16,
     },
 }
+#[derive(Subcommand)]
+enum RemoteInstallCommand {
+    /// Read host grant and staged archive status without installation.
+    Status,
+    /// Review the exact pinned release, digest and host destination.
+    Preview,
+    /// Confirm a reviewed revision and exact release. Never automatically retry.
+    Confirm {
+        revision: String,
+        #[arg(long)]
+        confirm_release: String,
+    },
+    /// Check whether the exact reviewed destination has a matching receipt.
+    Reconcile { revision: String },
+}
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::RemoteInstallAudit { root } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&remote_audit::read(&root.canonicalize()?)?)?
+            );
+        }
+        Command::RemoteInstallCatalog { product } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&messaging_artifact::catalog(product))?
+            );
+        }
+        Command::StageNativeArtifact {
+            product,
+            archive,
+            root,
+        } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&messaging_artifact::stage(
+                    product, &archive, &root
+                )?)?
+            );
+        }
+        Command::RemoteInstall {
+            root,
+            node,
+            product,
+            operation,
+        } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            owner::private_root(paths.state())?;
+            let fleet = transport::Fleet::load(&paths)?;
+            let machine = fleet
+                .machine
+                .iter()
+                .find(|machine| machine.id == node)
+                .ok_or_else(|| anyhow::anyhow!("unknown machine"))?;
+            ensure!(
+                machine.vault_ssh.is_none(),
+                "Vault-backed SSH requires an unlocked browser session; use Software in the web console"
+            );
+            let operation = match operation {
+                RemoteInstallCommand::Status => node::workboard_install::Operation::Status,
+                RemoteInstallCommand::Preview => node::workboard_install::Operation::Preview,
+                RemoteInstallCommand::Confirm {
+                    revision,
+                    confirm_release,
+                } => {
+                    ensure!(
+                        confirm_release == product.version(),
+                        "confirmation must name the exact reviewed release {}",
+                        product.version()
+                    );
+                    node::workboard_install::Operation::Confirm { revision }
+                }
+                RemoteInstallCommand::Reconcile { revision } => {
+                    node::workboard_install::Operation::Reconcile { revision }
+                }
+            };
+            let vault = vault::Vault::configured(&paths)?;
+            let access = vault::Access::new(&vault, None);
+            let audit = match &operation {
+                node::workboard_install::Operation::Confirm { revision } => {
+                    let attempt = uuid::Uuid::new_v4();
+                    remote_audit::record(
+                        paths.state(),
+                        attempt,
+                        &node,
+                        product,
+                        revision,
+                        "cli",
+                        "requested",
+                    )?;
+                    Some((attempt, revision.clone()))
+                }
+                _ => None,
+            };
+            let result = if product == messaging_artifact::NativeProduct::Workboard {
+                machine.workboard_install(&paths, access, operation).await
+            } else {
+                machine
+                    .remote_install(&paths, access, product, operation)
+                    .await
+            };
+            if let Some((attempt, revision)) = audit {
+                let outcome = if matches!(
+                    &result,
+                    Ok(node::workboard_install::Outcome::Installed { .. })
+                ) {
+                    "installed"
+                } else {
+                    "unconfirmed"
+                };
+                remote_audit::record(paths.state(), attempt, &node, product, &revision, "cli", outcome)
+                    .map_err(|_| anyhow::anyhow!("could not complete audit; installation may have occurred, inspect the reviewed host receipt before retrying"))?;
+            }
+            println!("{}", serde_json::to_string_pretty(&result?)?);
+        }
         Command::HermesPlan {
             node,
             root,
@@ -374,6 +512,13 @@ async fn main() -> Result<()> {
                 node::Request::WorkboardInstall { node, request } => {
                     serde_json::to_string(&node::workboard_install::run(&config, &node, request)?)?
                 }
+                node::Request::RemoteInstall {
+                    node,
+                    product,
+                    request,
+                } => serde_json::to_string(&node::workboard_install::run_remote(
+                    &config, &node, product, request,
+                )?)?,
                 node::Request::HermesSkillstorePlugin {
                     node,
                     profile,

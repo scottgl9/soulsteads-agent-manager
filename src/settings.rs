@@ -18,7 +18,7 @@ pub(crate) struct Document {
     pub revision: String,
 }
 
-fn check_ancestors(path: &Path) -> Result<()> {
+pub(crate) fn check_ancestors(path: &Path) -> Result<()> {
     ensure!(
         path.is_absolute()
             && path.components().all(|part| matches!(

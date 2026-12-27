@@ -464,3 +464,47 @@ The optional `ordinary` mode exercises the same web operations through a configu
 | Agent Home | The browser sends a native-check request for the reviewed resource. A fixture checks the fixed arguments; it is not the real Agent Home verifier. |
 | Skillstore | Preview, confirm, and read back a fresh installation with the staged native artifact. Stable Python installation and in-place upgrades are outside this fixture. |
 | Any product | Upgrade, configuration changes, service actions, and runtime health require product-specific tests. |
+
+## Other native packages over enrolled SSH
+
+Manager can review and install its fixed, pinned Linux native releases for Messaging, Model Router, Harness, Gateway, Forge, Computer and ACP on an enrolled SSH host. Workboard keeps its [existing SSH grant](#workboard-package-install-over-enrolled-ssh). Both the console and the forced-command helper must be upgraded to a build that supports `remote_install`; older helpers fail the check without installing anything. This uses the existing pinned SSH host and restricted helper channel. It does not use a remote shell, download arbitrary URLs, transfer a private key, configure an application, or start a service.
+
+The host owner keeps authority over the product, archive and unused installation parent. On that host, create private staging and install directories. The catalog prints the exact official URLs, lengths and SHA-256 pins for both supported architectures:
+
+```sh
+soulsteads-agent-manager remote-install-catalog messaging
+# Download the appropriate catalog asset to a private file on this host.
+soulsteads-agent-manager stage-native-artifact messaging /absolute/download/soulsteads-agent-messaging-v0.7.0-linux-x86_64.tar.gz /absolute/private/staging
+```
+
+`stage-native-artifact` checks the host architecture, exact filename, length and compiled-in digest before publishing an exclusive private copy. It refuses to replace an existing staged file. Compare its printed release and path with the catalog; keep the source if a check fails. The command does not install or activate the product. For another product, choose its exact catalog name and asset. Obtain releases through the printed official URL, not a checksum or URL supplied by the console browser.
+
+Add a separate entry to a private staging copy of the **remote host's** existing node policy, preserving all other grants. For Messaging, replace both paths with the verified staged copy and an existing canonical owner-only install parent:
+
+```toml
+[remote_install.messaging]
+inspect = true
+install = false
+archive = "/absolute/private/staging/soulsteads-agent-messaging-v0.7.0-linux-x86_64.tar.gz"
+root = "/absolute/private/installs"
+```
+
+Run `soulsteads-agent-manager check-policy MACHINE /absolute/staged-node.toml` on that host. The owner reviews and activates that policy using the existing restricted helper setup. `install = false` allows observation only. Change it to `true` only after explicitly authorizing installation of that product, then validate and activate the revised policy. Other supported table names are `router`, `harness`, `gateway`, `forge`, `computer` and `acp`; local `[native_install.*]` and Messaging observation grants do not authorize remote installs.
+
+In Manager **Software**, select the SSH machine, check the product, review its release, digest and exact destination, and confirm. A Vault-backed host also requires its approved, unlocked Vault session. A review expires in five minutes and confirmation is consumed once. The helper rechecks the active policy, pinned bytes and destination immediately before publishing. Unknown outcomes are not automatically retried: inspect the original reviewed directory and its receipt on the host. Refreshing status describes the current grant and cannot establish what happened to a previous review.
+
+For a host using an existing restricted SSH alias, the console-side CLI provides the same sequence:
+
+```sh
+soulsteads-agent-manager remote-install "$state" MACHINE messaging status
+soulsteads-agent-manager remote-install "$state" MACHINE messaging preview
+soulsteads-agent-manager remote-install "$state" MACHINE messaging confirm REVIEW_REVISION --confirm-release v0.7.0
+soulsteads-agent-manager remote-install "$state" MACHINE messaging reconcile REVIEW_REVISION
+soulsteads-agent-manager remote-install-audit "$state"
+```
+
+Use the exact revision printed by the preview and save the displayed destination. The CLI cannot unlock or impersonate a Vault-backed SSH session; use the browser for those hosts. Confirmations are recorded before dispatch in the Manager's private, bounded remote installation audit, with a final outcome where available. Open **Software → Remote installation audit** or use the CLI command above. The verified host `install-receipt.json` records the exact artifact and installed binary. The audit does not record credentials. If the audit cannot be written or is full, new remote confirmations are refused; preserve and rotate it only as the state owner after pending operations finish.
+
+Installation creates a new versioned directory and receipt without replacing a prior installation or changing a running service. To roll back a later host-managed activation, the host owner reviews the previous service or launcher configuration and points it back to the known previous installation, then verifies that application independently. Do not delete or overwrite the reviewed destination while an outcome is uncertain. Removing an unused installation and changing service policy remain host-owner actions.
+
+The restricted OpenSSH acceptance fixture uses a disposable loopback server and the exact pinned Messaging v0.7.0 x86-64 archive; it verifies CLI and browser review, host staging, refusals, audit and receipt readback without a user service. Other product artifacts, ARM64, a cross-host network and Vault-backed SSH need their own environment-specific qualification. No automatic rollback or runtime health assertion is made by package installation.

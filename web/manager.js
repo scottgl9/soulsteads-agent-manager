@@ -74,7 +74,7 @@
   let pageNumber = 1;
   const routeMemory = new Map();
   const absentBindings = new Set();
-  const workboardSshInstalls = new Map();
+  const remoteSshInstalls = new Map();
   const sources = { fleet: "Agent inventory", apps: "application bindings", history: "activity receipts" };
   const loading = new Set();
   let discovery = null;
@@ -415,7 +415,7 @@
     receipts = [];
     available = {};
     routeMemory.clear();
-    workboardSshInstalls.clear();
+    remoteSshInstalls.clear();
     storage.clear();
     containers.clear();
     storageSelection = null;
@@ -2426,36 +2426,45 @@
       default: return "Unavailable · Check the SSH target and node helper";
     }
   }
-  function renderWorkboardSshInstalls(panel) {
-    for (const { host, directory, outcome } of workboardSshInstalls.values()) {
+  function renderRemoteSshInstalls(panel) {
+    for (const { host, directory, outcome, label, kind } of remoteSshInstalls.values()) {
       const status = text("");
       if (outcome === "pending") {
-        status.textContent = "Installing the reviewed Workboard binary…";
+        status.textContent = `Installing the reviewed ${label} binary…`;
       } else if (outcome === "installed") {
-        status.textContent = "Workboard binary and receipt verified. No user service was started. Check the installation receipt before continuing setup.";
+        status.textContent = `${label} binary and receipt verified. No user service was started. Check the installation receipt before continuing setup.`;
       } else if (outcome === "receipt_matches") {
         status.textContent = "The confirmation reply was not verified, but the reviewed destination contains a matching binary and receipt. Runtime and service health remain unverified.";
       } else {
         status.textContent = "Installation outcome unknown. Before retrying, verify the receipt on the SSH host in ";
         status.append(el("code", directory), ". Current install status may describe a different directory.");
       }
-      panel.append(box("card", el("h2", `Workboard install · ${host}`), status));
+      const card = box("card", el("h2", `${label} install · ${host}`), status);
+      if (outcome === "installed" || outcome === "receipt_matches") {
+        const entry = softwareCatalog.find(item => item.kind === kind);
+        card.append(text("On the owning host, use the receipt's binary and complete that product's setup before checking its service or application."));
+        if (entry) card.append(softwareExternal(`Open ${label} setup guide`, kind === "messaging"
+          ? "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/managed-software.md#use-the-installed-messaging-v070"
+          : `https://github.com/soulsteads/${entry.repo}/tree/${entry.tag}`));
+      }
+      panel.append(card);
     }
   }
-  async function confirmWorkboardSsh(target, base, review, ownerSession, failed) {
+  async function confirmRemoteSsh(target, base, review, ownerSession, failed, label, kind) {
     const node = target.id;
-    if (workboardSshInstalls.get(node)?.outcome === "pending") return;
-    const install = { host: machineLabel(target), directory: review.install_directory, outcome: "pending" };
+    const key = `${node}/${kind}`;
+    if (remoteSshInstalls.get(key)?.outcome === "pending") return;
+    const install = { host: machineLabel(target), directory: review.install_directory, outcome: "pending", label, kind };
     const update = () => {
       const panel = $("workboard-ssh-installs");
       if (panel) {
         panel.replaceChildren();
-        renderWorkboardSshInstalls(panel);
+        renderRemoteSshInstalls(panel);
       }
-      const inspect = $("workboard-ssh-inspect");
+      const inspect = document.querySelector(`[data-remote-install="${kind}"]`);
       if (inspect?.dataset.node === node) inspect.disabled = install.outcome === "pending";
     };
-    workboardSshInstalls.set(node, install);
+    remoteSshInstalls.set(key, install);
     update();
     try {
       const response = await api(base + "/confirm", { ticket: review.ticket, release: review.release });
@@ -2476,8 +2485,24 @@
     const installs = el("div");
     installs.id = "workboard-ssh-installs";
     installs.setAttribute("aria-live", "polite");
-    renderWorkboardSshInstalls(installs);
+    renderRemoteSshInstalls(installs);
     out.append(installs);
+    const audit = el("details", null, "card");
+    const auditResults = el("div");
+    auditResults.setAttribute("aria-live", "polite");
+    audit.append(el("summary", "Remote installation audit"), text("Confirmation attempts are recorded locally. The host receipt identifies the verified package and destination."), auditResults);
+    audit.ontoggle = async () => {
+      if (!audit.open) return;
+      auditResults.replaceChildren(text("Loading audit…"));
+      try {
+        const entries = await api("remote-install-audit");
+        if (!audit.isConnected || !audit.open) return;
+        const list = el("ul");
+        for (const entry of entries.slice().reverse()) list.append(el("li", `${new Date(entry.time_unix * 1000).toLocaleString()} · ${entry.node} · ${names[entry.product] || entry.product} · ${entry.outcome} · ${entry.source} · ${entry.revision.slice(0, 12)}`));
+        auditResults.replaceChildren(entries.length ? list : text("No remote installation confirmations recorded."));
+      } catch { auditResults.replaceChildren(text("Could not load the private audit. Check Manager's state directory.")); }
+    };
+    out.append(audit);
     if (!available.fleet)
       out.append(box("warning", text("Host inventory unavailable. Software links are still available.")));
     else if (unknown.length)
@@ -2544,12 +2569,10 @@
         const label = { messaging: "Messaging", workboard: "Workboard", router: "Model Router", harness: "Harness", gateway: "Gateway", forge: "Forge", computer: "Agent Computer", acp: "ACP" }[entry.kind];
         const target = host ? machines.find((m) => m.id === host) : null;
         const remote = target?.transport === "ssh" || Boolean(target?.vault_ssh);
-        const supported = target?.online && (remote ? entry.kind === "workboard" : target.transport === "local");
-        const lane = remote && entry.kind === "workboard" ? "SSH" : "local";
+        const supported = target?.online && (remote || target.transport === "local");
+        const lane = remote ? "SSH" : "local";
 
-        const status = text(entry.kind === "workboard"
-          ? "Select an available local or SSH machine to inspect its owner's staged Workboard install."
-          : `Select an available local machine to inspect its owner's staged ${label} install.`);
+        const status = text(`Select an available local or SSH machine to inspect its owner's staged ${label} install.`);
         const disabledReason = !host ? "Select a machine first." : !target?.online
           ? "The selected machine is unavailable. Reconnect it before inspecting an install."
           : !supported ? "This native installation adapter is local only; use the official guide on the remote host." : "";
@@ -2560,7 +2583,7 @@
         const stageGuide = () => {
           guidance.replaceChildren(softwareExternal("Stage the exact catalog release", url + "/releases/tag/" + entry.tag),
             softwareExternal("How to enroll a staged archive", "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/managed-software.md#" +
-              (remote ? "workboard-package-install-over-enrolled-ssh" : entry.kind === "messaging" ? "observe-the-selected-local-install-in-manager" : "other-local-native-installs")));
+              (remote ? (entry.kind === "workboard" ? "workboard-package-install-over-enrolled-ssh" : "other-native-packages-over-enrolled-ssh") : entry.kind === "messaging" ? "observe-the-selected-local-install-in-manager" : "other-local-native-installs")));
         };
         const nextSetup = version => {
           // Choose only the fixed catalog tag, never a server-provided URL.
@@ -2645,8 +2668,8 @@
               if (!current(ownerSession)) return;
               controls.replaceChildren();
               if (remote) {
-                status.textContent = "See the Workboard install result above.";
-                await confirmWorkboardSsh(target, base, result, ownerSession, failed);
+                status.textContent = `See the ${label} install result above.`;
+                await confirmRemoteSsh(target, base, result, ownerSession, failed, label, entry.kind);
                 return;
               }
               inspect.disabled = true;
@@ -2734,16 +2757,17 @@
             }
           } catch (error) {
             if (!current(ownerSession) || failed(error)) return;
-            status.textContent = "The selected machine did not return an install observation.";
+            status.textContent = "The selected machine did not return an install observation. Check the SSH connection and upgrade the restricted node helper before trying again.";
           } finally {
             if (current(ownerSession)) inspect.disabled = false;
           }
         }, "inspect");
         if (remote && supported) {
-          inspect.id = "workboard-ssh-inspect";
+          if (entry.kind === "workboard") inspect.id = "workboard-ssh-inspect";
           inspect.dataset.node = target.id;
+          inspect.dataset.remoteInstall = entry.kind;
         }
-        inspect.disabled = !supported || (remote && workboardSshInstalls.get(target?.id)?.outcome === "pending");
+        inspect.disabled = !supported || (remote && remoteSshInstalls.get(`${target?.id}/${entry.kind}`)?.outcome === "pending");
         card.append(inspect, status, controls, guidance);
       }
       if (entry.kind === "skillstore") {
