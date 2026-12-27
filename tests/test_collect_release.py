@@ -47,12 +47,14 @@ class CollectorTests(unittest.TestCase):
         vendor = ROOT / "vendor"
         manifest_path = vendor / "soulsteads-platform/components.json"
         manifest = json.loads(manifest_path.read_bytes())
-        self.assertEqual(manifest["source_commit"], "2b582e53dc8972b38faaf2535f2304467922d906")
+        self.assertEqual(manifest["source_commit"], "84686979287b9cbf2cd3a4dafad3e63b7eda9750")
         self.assertEqual(manifest["repository"], "https://github.com/soulsteads/soulsteads-platform")
         self.assertEqual(manifest["schema_version"], 1)
         sources = {
             "python-release": ("tooling/platform_release.py", "platform_release.py"),
             "python-cargo-deps": ("tooling/platform_cargo_deps.py", "platform_cargo_deps.py"),
+            "rust-strict-json": ("crates/platform-config/src/strict_json.rs", "strict_json.rs"),
+            "rust-product-settings": ("crates/platform-config/src/product_settings.rs", "product_settings.rs"),
             "rust-owner-input": ("crates/platform-auth/src/owner_input.rs", "owner_input.rs"),
             "rust-systemd-literal": ("crates/platform-service/src/systemd_literal.rs", "systemd_literal.rs"),
         }

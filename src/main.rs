@@ -15,6 +15,15 @@ mod owner;
 mod pairing;
 mod paths;
 mod policy_edit;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/strict_json.rs"]
+mod strict_json;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/product_settings.rs"]
+mod product_settings;
+
 #[cfg(all(test, feature = "readiness-projection-pilot"))]
 mod readiness_projection;
 mod recovery;
