@@ -925,6 +925,16 @@ struct SettingsUpdate {
     text: String,
 }
 
+async fn remote_node_plan(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(input): Json<crate::pairing::Input>,
+) -> Result<Json<crate::pairing::Plan>, Code> {
+    native_owner(&app, &headers)?;
+    crate::pairing::plan(&input)
+        .map(Json)
+        .map_err(|_| Code::BAD_REQUEST)
+}
 async fn remote_install_audit(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
@@ -1626,6 +1636,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/settings/application", post(settings_application))
         .route("/api/settings/{name}", get(settings_get))
         .route("/api/remote-install-audit", get(remote_install_audit))
+        .route(
+            "/api/remote-node-plan",
+            post(remote_node_plan).layer(DefaultBodyLimit::max(4096)),
+        )
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))
         .route("/api/fleet", get(inventory))

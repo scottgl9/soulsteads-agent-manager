@@ -1466,3 +1466,8 @@ iframe {
 #content > .settings-port {
   margin-top: 16px;
 }
+
+.machine-host-guide { margin: 12px 0; }
+.machine-host-guide label { display: grid; gap: 4px; margin: 10px 0; }
+.machine-host-guide input { width: 100%; min-width: 0; }
+.machine-host-guide pre:empty { display: none; }

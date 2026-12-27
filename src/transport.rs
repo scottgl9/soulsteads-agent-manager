@@ -540,7 +540,7 @@ impl Machine {
             reply.node == self.id
                 && reply.outcome.is_none() == inventory
                 && (if inventory {
-                    (1..=MAX_INVENTORY_RESOURCES).contains(&reply.resources.len())
+                    reply.resources.len() <= MAX_INVENTORY_RESOURCES
                 } else {
                     reply.resources.is_empty()
                 }),

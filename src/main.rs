@@ -12,6 +12,7 @@ mod journal;
 mod messaging_artifact;
 mod node;
 mod owner;
+mod pairing;
 mod paths;
 mod policy_edit;
 #[cfg(all(test, feature = "readiness-projection-pilot"))]
@@ -36,6 +37,11 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Print copyable, non-executing steps for a new restricted remote helper.
+    RemoteNodePlan {
+        #[command(flatten)]
+        input: pairing::Input,
+    },
     /// Show recent remote installation confirmation audit records.
     RemoteInstallAudit { root: PathBuf },
     /// List the fixed official asset URLs and checksums for a supported product.
@@ -200,6 +206,9 @@ enum RemoteInstallCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::RemoteNodePlan { input } => {
+            println!("{}", pairing::plan(&input)?.text);
+        }
         Command::RemoteInstallAudit { root } => {
             println!(
                 "{}",

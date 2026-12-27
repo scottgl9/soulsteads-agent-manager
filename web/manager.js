@@ -2092,7 +2092,7 @@
       editor.append(labelField(input, caption));
       return input;
     };
-    modal.append(title, text("Use the hostname or IP of a machine you administer. Set up its restricted Manager helper before enrolling it."),
+    modal.append(title, text("Use the hostname or IP of a machine you administer. Set up its restricted Manager helper before enrolling it. Create a dedicated SSH key on the Manager host, add its private half to Vault, and authorize only its public half on the remote host."),
       box("row", (() => {
         const guide = el("a", "Remote helper setup ↗");
         guide.href = "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/operations.md#additional-machines";
@@ -2102,6 +2102,38 @@
       })()), editor);
     const host = field("Hostname or IP address", "host", "text", 253);
     const id = field("Machine ID (must match the remote helper)", "id", "text", 64);
+    const hostGuide = el("details", null, "machine-host-guide");
+    const helperLabel = el("label", "Remote helper executable");
+    const helperPath = el("input");
+    helperPath.placeholder = "/home/owner/bin/soulsteads-agent-manager";
+    helperLabel.append(helperPath);
+    const policyLabel = el("label", "New remote policy file");
+    const policyPath = el("input");
+    policyPath.placeholder = "/home/owner/manager/node.toml";
+    policyLabel.append(policyPath);
+    const planStatus = el("p");
+    planStatus.setAttribute("role", "status");
+    const commands = el("pre");
+    const copy = btn("Copy host instructions", async () => {
+      try { await navigator.clipboard.writeText(commands.textContent); planStatus.textContent = "Host instructions copied."; }
+      catch { planStatus.textContent = "Select the instructions below and copy them."; }
+    });
+    copy.type = "button";
+    copy.hidden = true;
+    const makePlan = btn("Build host instructions", async () => {
+      makePlan.disabled = true;
+      planStatus.textContent = "Preparing host instructions…";
+      try {
+        const result = await api("remote-node-plan", { node: id.value, helper: helperPath.value, policy: policyPath.value });
+        commands.textContent = result.text;
+        copy.hidden = false;
+        planStatus.textContent = "Review these instructions with the host owner before running them.";
+      } catch { commands.textContent = ""; copy.hidden = true; planStatus.textContent = "Enter a valid machine ID and distinct absolute paths without quotes, backslashes, dollar signs, backticks or percent signs."; }
+      finally { makePlan.disabled = false; }
+    });
+    makePlan.type = "button";
+    hostGuide.append(el("summary", "Prepare the remote host"), text("Enter the machine ID above, then provide the paths on the remote host. The instructions only create a new empty policy and show the restricted public-key entry."), helperLabel, policyLabel, box("row", makePlan, copy), planStatus, commands);
+    editor.append(hostGuide);
     id.pattern = "[A-Za-z0-9][A-Za-z0-9_.\\-]{0,63}";
     const user = field("SSH username", "user", "text", 64);
     user.pattern = id.pattern;
@@ -3037,22 +3069,24 @@
       else if (selectedFinding !== "offline")
         visibleRows = issues.filter((row) => row.findings.includes(selectedFinding));
       const firstRun = !selectedFinding && !q && !group && !host && !kind && machines.length && !offline.length &&
-        all.length && all.every(({ r }) => r.kind === "manager");
+        all.every(({ r }) => r.kind === "manager");
       if (firstRun) {
-        const local = machines.find((machine) => machine.id === "local") || machines[0];
+        const local = machines.find((machine) => machine.transport === "local");
         const go = (view, defaults = null) => {
           navigate(view, () => { setupDefaults = defaults; });
           focusContent();
         };
         out.append(box("card",
           el("h2", "Manager is running. Add your first team tool."),
-          text("Overview only sees Manager itself so far. Connect an existing Messaging Workspace for chat, register a Workboard for shared work, or browse optional tools. Each product can also run independently."),
+          text("No team components are registered yet. Connect Messaging for chat, register a Workboard for shared work, or browse optional tools. Each product can also run independently."),
           box("row controls",
-            btn("Connect Messaging", () => go("Settings"), "primary"),
-            btn("Register Workboard", () => go("Setup", {
-              task: "register", scope: "existing", node: local.id, kind: "workboard",
-              id: "team-board", agent: "team", port: "7878", app: "http://127.0.0.1:7878/",
-            }), "inspect"),
+            ...(local ? [
+              btn("Connect Messaging", () => go("Settings"), "primary"),
+              btn("Register Workboard", () => go("Setup", {
+                task: "register", scope: "existing", node: local.id, kind: "workboard",
+                id: "team-board", agent: "team", port: "7878", app: "http://127.0.0.1:7878/",
+              }), "inspect"),
+            ] : [btn("Review remote software", () => go("Software"), "primary")]),
             btn("Browse Software", () => go("Software"), "inspect"),
             btn("Add machine", () => go("Machines"), "inspect"),
           ),

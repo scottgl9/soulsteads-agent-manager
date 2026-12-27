@@ -81,6 +81,14 @@ async function main() {
     });
     assert.equal(unauthenticated.status, 401);
     await button("Add machine").click();
+    await dialog.getByLabel("Machine ID (must match the remote helper)").fill("lab");
+    await dialog.getByText("Prepare the remote host", {exact:true}).click();
+    await dialog.getByLabel("Remote helper executable").fill("/home/owner/bin/soulsteads-agent-manager");
+    await dialog.getByLabel("New remote policy file").fill("/home/owner/manager/node.toml");
+    await button("Build host instructions", dialog).click();
+    await dialog.getByText(/restrict,command=/).waitFor();
+    assert.match(await dialog.locator("pre").textContent(), /set -C/);
+    if (process.env.MANAGER_SCREENSHOT) await page.screenshot({path: process.env.MANAGER_SCREENSHOT});
     assert.equal(await button("Save machine", dialog).isEnabled(), false);
     await button("Open Vault", dialog).click();
     await page.getByLabel("Vault passphrase").fill(passphrase);

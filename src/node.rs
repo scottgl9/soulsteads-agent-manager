@@ -27,6 +27,7 @@ pub fn valid(s: &str) -> bool {
 #[serde(deny_unknown_fields)]
 struct Policy {
     id: String,
+    #[serde(default)]
     resource: Vec<Resource>,
     #[serde(default)]
     hermes_root: Vec<Root>,
@@ -661,9 +662,7 @@ pub(crate) async fn containers(
 
 fn validate(policy: &Policy, node: &str) -> Result<()> {
     ensure!(
-        valid(node)
-            && policy.id == node
-            && (1..=MAX_INVENTORY_RESOURCES).contains(&policy.resource.len()),
+        valid(node) && policy.id == node && policy.resource.len() <= MAX_INVENTORY_RESOURCES,
         "invalid node"
     );
     hermes::validate_roots(&policy.hermes_root)?;

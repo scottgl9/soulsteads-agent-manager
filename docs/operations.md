@@ -148,7 +148,7 @@ The inspector exposes only actions currently advertised for the exact unit. Befo
 
 In the profile inspector, open **Prepare registration change** to stage an explicit display-name change, clear the override, or remove one observation. Clearing an override restores the discovered name where available, otherwise Manager uses the resource ID. Removing a Manager observation leaves Hermes files and existing service grants in place. Review any application bindings to that exact resource before removal. Combined profile-and-service, check or port registrations require manual policy review.
 
-A machine policy must retain at least one resource. Register another observation before removing the last resource, or retire the machine from Manager inventory. For names beginning with a hyphen, use the joined form, for example `--display-name='- Reviewed profile'`. A same-profile refresh preserves the draft while the binding warning updates.
+The Hermes registration staging command currently requires a remaining resource. Register another observation before removing the last Hermes observation through that command, or review an empty policy separately. For names beginning with a hyphen, use the joined form, for example `--display-name='- Reviewed profile'`. A same-profile refresh preserves the draft while the binding warning updates.
 
 Run the shown commands in an authorized terminal on the owner machine, including for a node registered through SSH. The operator provides the existing private policy path and a new staging path in an owner-only directory. `inspect-hermes-registration` verifies scope and prints the source hash. `stage-hermes-registration` verifies that hash, validates the complete proposed policy, and creates only the new staging file. The active file is opened read-only. Standard `[[resource]]` tables are supported. The older helper path remains compatible when the staged policy does not use newer fields. Validate with the actual helper before activating on an older node.
 
@@ -294,7 +294,15 @@ Run `soulsteads-agent-manager check-policy MACHINE /path/to/staged-policy.toml` 
 
 #### Prepare the remote helper
 
-Install the same Manager version on the remote machine, built for that host. Give a dedicated SSH key access only to the helper under the account that owns the services. Example prefix for its `authorized_keys` entry (follow with that key's public part):
+Install the same Manager version on the remote machine, built for that host. In **Machines → Add machine → Prepare the remote host**, enter the shared machine ID and the host's absolute helper and new policy paths to produce copyable host instructions. The same plan is available in a terminal:
+
+```sh
+soulsteads-agent-manager remote-node-plan west --helper /home/owner/bin/soulsteads-agent-manager --policy /home/owner/manager/node.toml
+```
+
+The plan creates an empty, observation-free policy only if the file does not already exist, validates it, and provides a local inventory check and restricted `authorized_keys` entry. Its paths may contain spaces but not quotes, backslashes, dollar signs, backticks or percent signs. The host owner creates the private parent directory and approves the dedicated public key. An empty node reports no resources and grants no installation or service actions. Add product observations and permissions only after review.
+
+Give a dedicated SSH key access only to the helper under the account that owns the services. Example prefix for its `authorized_keys` entry (follow with that key's public part):
 
 ```text
 restrict,command="/opt/bin/soulsteads-agent-manager node /srv/manager/node.toml"
