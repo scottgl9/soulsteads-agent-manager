@@ -832,7 +832,8 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             || path.starts_with("/api/native-install/")
             || path.starts_with("/api/containers/")
             || path.starts_with("/api/app-login/")
-            || path == "/api/machine-enrollments");
+            || path == "/api/machine-enrollments"
+            || path == "/api/settings");
     // Fetch metadata identifies browser requests without changing the existing
     // Origin requirement for trusted host-key API callers.
     let browser = h.contains_key("sec-fetch-site");
@@ -866,6 +867,56 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     headers.insert("x-content-type-options", "nosniff".parse().unwrap());
     headers.insert("content-security-policy", app.csp.clone());
     res
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SettingsUpdate {
+    name: String,
+    revision: String,
+    text: String,
+}
+
+async fn settings_list(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<String>>, Code> {
+    native_owner(&app, &headers)?;
+    crate::settings::list(&app.paths)
+        .map(Json)
+        .map_err(storage_error)
+}
+async fn settings_get(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<Json<crate::settings::Document>, Code> {
+    native_owner(&app, &headers)?;
+    crate::settings::get(&app.paths, &name)
+        .map(Json)
+        .map_err(|_| Code::BAD_REQUEST)
+}
+async fn settings_save(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(update): Json<SettingsUpdate>,
+) -> Result<Json<Value>, (Code, Json<Value>)> {
+    native_owner(&app, &headers)
+        .map_err(|code| (code, Json(json!({"error": "Sign in again."}))))?;
+    let origin = Url::parse(&app.origin).map_err(|_| {
+        (
+            Code::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "Invalid console origin."})),
+        )
+    })?;
+    crate::settings::save(
+        &app.paths,
+        &update.name,
+        &update.revision,
+        &update.text,
+        &origin,
+    )
+    .map_err(|error| (Code::BAD_REQUEST, Json(json!({"error": error.to_string()}))))?;
+    Ok(Json(json!({"saved": true})))
 }
 async fn inventory(
     State(app): State<App>,
@@ -1235,6 +1286,18 @@ fn public_console(raw: &str) -> Result<Url> {
     Ok(url)
 }
 
+pub(crate) fn settings_console(port: u16) -> Result<Url> {
+    Ok(std::env::var_os("SOULSTEADS_MANAGER_HTTPS_ORIGIN")
+        .map(|s| {
+            let raw = s
+                .to_str()
+                .ok_or_else(|| anyhow::anyhow!("HTTPS origin is not UTF-8"))?;
+            public_console(raw)
+        })
+        .transpose()?
+        .unwrap_or_else(|| console_url(port)))
+}
+
 pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let public = std::env::var_os("SOULSTEADS_MANAGER_HTTPS_ORIGIN")
         .map(|s| {
@@ -1321,6 +1384,15 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
                 (
                     [("content-type", "text/javascript; charset=utf-8")],
                     include_str!("../web/setup.js"),
+                )
+            }),
+        )
+        .route(
+            "/settings.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/settings.js"),
                 )
             }),
         )
@@ -1432,6 +1504,13 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
                 )
             }),
         )
+        .route(
+            "/api/settings",
+            get(settings_list)
+                .post(settings_save)
+                .layer(DefaultBodyLimit::max(1100 * 1024)),
+        )
+        .route("/api/settings/{name}", get(settings_get))
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))
         .route("/api/fleet", get(inventory))

@@ -181,8 +181,12 @@ pub(crate) struct OfflineAdminInventory {
 impl Fleet {
     pub fn load(paths: &ManagerPaths) -> Result<Self> {
         let file = read_regular_file(&paths.config().join("fleet.toml"), "fleet.toml")?;
+        Self::from_text(paths, &file)
+    }
+
+    pub(crate) fn from_text(paths: &ManagerPaths, file: &str) -> Result<Self> {
         let mut fleet: Self =
-            toml::from_str(&file).map_err(|_| anyhow::anyhow!("invalid fleet.toml"))?;
+            toml::from_str(file).map_err(|_| anyhow::anyhow!("invalid fleet.toml"))?;
         for entry in crate::enrollment::read(paths.state())? {
             fleet.add_enrollment(&entry)?;
         }

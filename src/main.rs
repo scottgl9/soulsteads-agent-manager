@@ -17,6 +17,7 @@ mod policy_edit;
 #[cfg(all(test, feature = "readiness-projection-pilot"))]
 mod readiness_projection;
 mod recovery;
+mod settings;
 mod skillstore_backup;
 mod skillstore_install;
 mod transport;
@@ -112,6 +113,18 @@ enum Command {
         /// Generate a password and print it once on the local terminal.
         #[arg(long)]
         generate: bool,
+    },
+    /// Print a settings document and its revision as JSON (fleet or a local machine ID).
+    SettingsShow { root: PathBuf, name: String },
+    /// Replace settings from a UTF-8 file after validation and revision check.
+    SettingsSave {
+        root: PathBuf,
+        name: String,
+        file: PathBuf,
+        #[arg(long)]
+        expected_revision: String,
+        #[arg(long, default_value_t = 7810, value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
     },
     /// Start a loopback-only management console for this private directory.
     Serve {
@@ -243,6 +256,28 @@ async fn main() -> Result<()> {
             if let Some(fresh) = fresh {
                 println!("Save this generated password now; it will not be shown again: {fresh}");
             }
+        }
+        Command::SettingsShow { root, name } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&settings::get(&paths, &name)?)?
+            );
+        }
+        Command::SettingsSave {
+            root,
+            name,
+            file,
+            expected_revision,
+            port,
+        } => {
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            let text = std::fs::read_to_string(file)?;
+            let console = web::settings_console(port)?;
+            settings::save(&paths, &name, &expected_revision, &text, &console)?;
+            println!(
+                "Settings saved. Restart Manager after fleet changes; refresh for local policy changes."
+            );
         }
         Command::Serve { root, port } => web::serve(root, port).await?,
         Command::Node { config } => {

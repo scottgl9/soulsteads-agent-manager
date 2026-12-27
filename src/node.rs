@@ -504,7 +504,11 @@ pub(crate) fn read_regular_file(path: &Path, name: &str) -> Result<String> {
 }
 
 pub(crate) fn policy_ids(file: &Path, node: &str) -> Result<HashSet<String>> {
-    let policy = parse_policy(&read_regular_file(file, "node policy")?, node)?;
+    policy_text_ids(&read_regular_file(file, "node policy")?, node)
+}
+
+pub(crate) fn policy_text_ids(text: &str, node: &str) -> Result<HashSet<String>> {
+    let policy = parse_policy(text, node)?;
     Ok(policy.resource.into_iter().map(|r| r.id).collect())
 }
 

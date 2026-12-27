@@ -23,7 +23,7 @@
   const navSections = {
     "Inventory": ["Overview", "Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
-    "Operations": ["Activity", "Vault", "Setup"],
+    "Operations": ["Activity", "Vault", "Setup", "Settings"],
   };
   const tabs = Object.values(navSections).flat();
   const views = tabs.map((name) => name.toLowerCase().replaceAll(" ", "-"));
@@ -82,6 +82,10 @@
   let launchView = null;
   let setupDefaults = null;
   let refreshSetup = null;
+  let settingsDirty = () => false;
+  window.addEventListener("beforeunload", event => {
+    if (tab === "Settings" && settingsDirty()) { event.preventDefault(); event.returnValue = ""; }
+  });
   let routeIndex = 0;
   let nextRoute = 0;
   const cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
@@ -365,6 +369,7 @@
     updateRoute();
   }
   function navigate(name, apply = () => {}) {
+    if (tab === "Settings" && name !== "Settings" && settingsDirty() && !window.confirm("Discard unsaved settings changes?")) return;
     saveRoute();
     closeBackup();
     tab = name;
@@ -475,6 +480,10 @@
     }
     if (!res.ok) {
       const error = new Error(String(res.status));
+      if (path === "settings") {
+        const detail = await res.json().catch(() => null);
+        error.message = detail?.error || "Could not save settings.";
+      }
       error.vaultBlocked = res.headers.get("X-Manager-Vault-SSH") === "unavailable";
       error.backupDisposition = res.headers.get("X-Manager-Backup-Disposition");
       if (path === "vault" && res.headers.has("X-Manager-Vault-Revoked-Import")) {
@@ -2770,6 +2779,8 @@
       kind = $("product").value,
       q = $("query").value.toLowerCase().trim();
     const out = $("content");
+    if (tab === "Settings" && out.dataset.settingsActive === "true" && out.firstChild) return;
+    delete out.dataset.settingsActive;
     if (policyDraft?.target !== (machineInspection || null)) policyDraft = null;
     const active = document.activeElement;
     const focusedLaunch = active?.closest("details[data-launch-mode]");
@@ -2807,8 +2818,8 @@
     $("finding").hidden = tab !== "Overview";
     $("outcome").hidden = tab !== "Activity";
     $("group").disabled = !available.fleet;
-    $("filters").hidden = ["Setup", "Vault"].includes(tab) || !!agentInspection || !!machineInspection;
-    $("tools").hidden = ["Setup", "Storage", "Vault"].includes(tab);
+    $("filters").hidden = ["Setup", "Vault", "Settings"].includes(tab) || !!agentInspection || !!machineInspection;
+    $("tools").hidden = ["Setup", "Storage", "Vault", "Settings"].includes(tab);
     $("time").hidden = ["Vault", "Containers"].includes(tab);
     $("notice").hidden = ["Storage", "Vault", "Containers"].includes(tab);
     out.hidden = ["Storage", "Vault", "Containers"].includes(tab);
@@ -2844,12 +2855,19 @@
       renderSoftware(out, {group, host, kind, q});
       return;
     }
+    if (tab === "Settings") {
+      $("scope").textContent = "Configuration";
+      out.dataset.settingsActive = "true";
+      settingsDirty = window.ManagerSettings.render(out, { api, el, text, box, btn });
+      return;
+    }
     if (tab === "Setup") {
       $("scope").textContent = "Operator guides";
       refreshSetup = setupGuide(out, names, setupDefaults, checkHermesHelper, viewMessagingServices, setupSkillstore, () => {
         navigate("Containers");
         focusContent();
       });
+      out.append(box("row", btn("Open Settings", () => { navigate("Settings"); focusContent(); }, "inspect")));
       if (backup) out.append(box("row", btn("Back up skills to Skillstore", () => {
         navigate("Hermes");
         focusContent();
@@ -3003,12 +3021,15 @@
         };
         out.append(box("card",
           el("h2", "Manager is running. Add your first team tool."),
-          text("Overview only sees Manager itself so far. Register Workboard to give your team a shared board for agent work, browse Software for other Soulsteads products, or add another machine."),
+          text("Overview only sees Manager itself so far. Connect an existing Messaging Workspace for chat, register a Workboard for shared work, or browse optional tools. Each product can also run independently."),
           box("row controls",
+            btn("Connect Messaging", () => go("Setup", {
+              task: "register", scope: "existing", node: local.id, kind: "messaging", workspaceOnly: true,
+            }), "primary"),
             btn("Register Workboard", () => go("Setup", {
               task: "register", scope: "existing", node: local.id, kind: "workboard",
               id: "team-board", agent: "team", port: "7878", app: "http://127.0.0.1:7878/",
-            }), "primary"),
+            }), "inspect"),
             btn("Browse Software", () => go("Software"), "inspect"),
             btn("Add machine", () => go("Machines"), "inspect"),
           ),

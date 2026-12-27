@@ -489,3 +489,18 @@ Refresh and check the saved status before retrying an unconfirmed action.
 Removal isn't offered yet. Native removal may also clean up plugin configuration,
 grants and associated registrations. For now, verify the exact profile and
 plugin with Hermes' own management tools before uninstalling it there.
+
+### Edit local inventory settings
+
+Open **Settings** in the signed-in console to edit the inventory and application bindings or an enrolled local machine's policy. Select the document, edit its TOML, and save. The save validates the fleet, local policies and local application references, checks that the document has not changed since it was loaded, and writes a private replacement. Refresh inventory after saving a local policy. Restart Manager after pending actions finish to load inventory and application changes. Remote machine policies remain on their owning machines. Files must be owner-private regular files; symbolic links and hard links are refused. The containing directory must be owned by you and not writable by others. Keep private credentials in Vault, not in these documents.
+
+The same revision check and validation are available in a terminal. For example, review `settings-show` output, save the `revision`, edit a private copy of the TOML, then supply that revision and the actual console port:
+
+```sh
+soulsteads-agent-manager settings-show "$state" fleet
+soulsteads-agent-manager settings-save "$state" fleet /path/to/private-edited-fleet.toml --expected-revision REVISION --port 7810
+soulsteads-agent-manager settings-show "$state" node:local
+soulsteads-agent-manager settings-save "$state" node:local /path/to/private-edited-node.toml --expected-revision REVISION --port 7810
+```
+
+If the console uses `SOULSTEADS_MANAGER_HTTPS_ORIGIN`, set the same variable for `settings-save` so it checks the public origin. If the file changed, reload and reconcile the edit before saving. The check protects against changes seen before replacement; coordinate other manual writers and Manager instances while editing. Validation does not contact SSH machines or establish service health. The listener port, service launcher, Vault credentials and product-specific settings are managed separately using their respective service, Vault and product tools.
