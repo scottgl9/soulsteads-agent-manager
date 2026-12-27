@@ -4,31 +4,47 @@ use anyhow::{Result, anyhow};
 use serde_json::value::RawValue;
 use std::{collections::BTreeMap, ops::Range};
 
-/// Replace an integer or insert an absent field in a fixed product-owned section.
+/// Replace an integer or insert an absent field in a fixed product-owned object.
 /// The caller validates duplicate keys and the full result with `strict_json`.
-pub(super) fn put_integer(source: &mut String, section: &str, key: &str, value: i64) -> Result<()> {
+pub(super) fn put_integer(
+    source: &mut String,
+    section: Option<&str>,
+    key: &str,
+    value: i64,
+) -> Result<()> {
     let root: &RawValue = serde_json::from_str(source).map_err(|_| invalid_json())?;
-    let root_members = members(root)?;
-    let (range, replacement) = if let Some(table) = root_members.get(section) {
-        let fields = members(table)?;
-        if let Some(field) = fields.get(key) {
-            let start = offset(source, field);
-            (start..start + field.get().len(), value.to_string())
-        } else {
-            insert_member(source, table, &format!("\"{key}\": {value}"))
-        }
-    } else {
-        insert_member(
-            source,
-            root,
-            &format!("\"{section}\": {{\"{key}\": {value}}}"),
-        )
+    let fields = members(root)?;
+    let (range, replacement) = match section {
+        Some(section) => match fields.get(section) {
+            Some(table) => edit_object(source, table, &members(table)?, key, value),
+            None => insert_member(
+                source,
+                root,
+                &format!("\"{section}\": {{\"{key}\": {value}}}"),
+            ),
+        },
+        None => edit_object(source, root, &fields, key, value),
     };
     source.replace_range(range, &replacement);
     Ok(())
 }
 
-fn members<'a>(object: &'a RawValue) -> Result<BTreeMap<String, &'a RawValue>> {
+fn edit_object(
+    source: &str,
+    object: &RawValue,
+    fields: &BTreeMap<String, &RawValue>,
+    key: &str,
+    value: i64,
+) -> (Range<usize>, String) {
+    if let Some(field) = fields.get(key) {
+        let start = offset(source, field);
+        (start..start + field.get().len(), value.to_string())
+    } else {
+        insert_member(source, object, &format!("\"{key}\": {value}"))
+    }
+}
+
+fn members(object: &RawValue) -> Result<BTreeMap<String, &RawValue>> {
     serde_json::from_str(object.get()).map_err(|_| invalid_json())
 }
 

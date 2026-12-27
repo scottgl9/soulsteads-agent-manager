@@ -67,7 +67,7 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
         if table.get(key).and_then(Value::as_i64) == Some(value) {
             continue;
         }
-        put_integer(&mut edited, section, key, value)?;
+        put_integer(&mut edited, Some(section), key, value)?;
         table.insert(key.into(), Value::from(value));
     }
     snapshot(&expected)?;

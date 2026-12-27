@@ -32,7 +32,7 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
     }
     model.insert("timeout_ms".into(), Value::from(value));
     let mut edited = source.to_owned();
-    put_integer(&mut edited, "decision_model", "timeout_ms", value)?;
+    put_integer(&mut edited, Some("decision_model"), "timeout_ms", value)?;
     ensure!(
         parse(&edited)? == expected,
         "could not isolate the Gateway settings edit"
