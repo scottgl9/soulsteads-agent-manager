@@ -1,0 +1,113 @@
+name: Manager package and user-service qualification
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - .github/workflows/package-user-service.yml
+      - tests/package-user-service.py
+      - tests/package-user-service.cjs
+      - tests/manager-first-use.cjs
+      - tests/download-verified.sh
+      - .github/workflows/release-package.yml
+      - install.sh
+      - scripts/package-release.sh
+      - scripts/cargo-release-notices.py
+      - tests/owner_enrollment_fixture.py
+      - tests/fleet.py
+      - Cargo.toml
+      - Cargo.lock
+
+permissions:
+  contents: read
+
+jobs:
+  package-user-service:
+    # Same-repository PRs only; the path filter limits package/service qualification.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+          submodules: false
+      - name: Verify pinned Platform submodule and source snapshots
+        run: bash scripts/verify-platform.sh
+      - name: Cache locked Rust release dependencies
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+        with:
+          workspaces: . -> target
+          key: manager-release-ubuntu-24.04
+          cache-bin: 'false'
+          cache-workspace-crates: 'false'
+          save-if: 'false'
+      - name: Build exact current-source Linux release package
+        env:
+          EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+          CARGO_BUILD_JOBS: '2'
+          CARGO_INCREMENTAL: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SHA"
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(lsb_release -rs)" = 24.04
+          rustc --version
+          cargo build --release --locked --bin soulsteads-agent-manager
+          export TMPDIR="$RUNNER_TEMP"
+          bash scripts/package-release.sh target/release/soulsteads-agent-manager "$RUNNER_TEMP/manager-dist"
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          bundle="soulsteads-agent-manager-v$version-linux-x86_64"
+          archive="$bundle.tar.gz"
+          deb="soulsteads-agent-manager_${version}_amd64.deb"
+          (
+            cd "$RUNNER_TEMP/manager-dist"
+            test "$(wc -l < SHA256SUMS)" -eq 2
+            grep -Eq "^[0-9a-f]{64}  $archive$" SHA256SUMS
+            grep -Eq "^[0-9a-f]{64}  $deb$" SHA256SUMS
+            sha256sum -c SHA256SUMS
+          )
+          umask 077
+          extract=$(mktemp -d "$RUNNER_TEMP/manager-unpack.XXXXXXXX")
+          tar -xzf "$RUNNER_TEMP/manager-dist/$archive" -C "$extract"
+          cmp "$extract/$bundle/bin/soulsteads-agent-manager" target/release/soulsteads-agent-manager
+          cmp "$extract/$bundle/install.sh" install.sh
+          test -s "$extract/$bundle/dependency-notices/INDEX.txt"
+          printf 'MANAGER_PACKAGE_BUNDLE=%s/%s\n' "$extract" "$bundle" >> "$GITHUB_ENV"
+          printf 'PASS: current-source package candidate %s at %s; not the published release\n' "$version" "$EXPECTED_SHA"
+      - name: Qualify actual user service if the ordinary user session exists
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -B tests/package-user-service.py "$MANAGER_PACKAGE_BUNDLE" --preflight
+          npm install --prefix "$RUNNER_TEMP/manager-browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          export NODE_PATH="$RUNNER_TEMP/manager-browser/node_modules"
+          export CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          python3 -B tests/package-user-service.py "$MANAGER_PACKAGE_BUNDLE"
+      - name: Compose packaged Manager user service with reviewed catalog task
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Previous baseline must have completed its guarded cleanup. A
+          # second fresh installation is required for a distinct enrollment.
+          python3 -B tests/package-user-service.py "$MANAGER_PACKAGE_BUNDLE" --preflight
+          export NODE_PATH="$RUNNER_TEMP/manager-browser/node_modules"
+          export CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          source tests/download-verified.sh
+          umask 077
+          fixture=$(mktemp -d "$RUNNER_TEMP/manager-service-task.XXXXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          export MESSAGING_ARCHIVE="$fixture/soulsteads-agent-messaging-v0.7.0-linux-x86_64.tar.gz"
+          export HARNESS_ARCHIVE="$fixture/soulsteads-harness-0.2.0-linux-amd64.tar.gz"
+          export WORKBOARD_ARCHIVE="$fixture/soulsteads-agent-workboard-linux-x86_64.tar.gz"
+          download_verified 'https://github.com/soulsteads/soulsteads-agent-messaging/releases/download/v0.7.0/soulsteads-agent-messaging-v0.7.0-linux-x86_64.tar.gz' "$MESSAGING_ARCHIVE" '700fc449de731091f72675c21985e68a0847ce11c74e040301b8b49a72d42275'
+          download_verified 'https://github.com/soulsteads/soulsteads-agent-harness/releases/download/v0.2.0/soulsteads-harness-0.2.0-linux-amd64.tar.gz' "$HARNESS_ARCHIVE" '7e5fc14a871b8119b8a6269049757813a1dd38e39c17e2439dea3700b6bb7e91'
+          download_verified 'https://github.com/soulsteads/soulsteads-agent-workboard/releases/download/v0.5.0/soulsteads-agent-workboard-linux-x86_64.tar.gz' "$WORKBOARD_ARCHIVE" '24df7ab7f52292b6a3bcff2b7483242bde33898a4f176368b05e63d3fe688a01'
+          download_verified 'https://raw.githubusercontent.com/nullbog/soulsteads-test-plan/1045000750ffeab5f895fba776fcb55cc5e40689/scripts/qualify_personal_vertical.py' "$fixture/qualify_personal_vertical.py" '6536c2cee9347b84ac035df6aa83607841a51c948b82d4ce78ecf23e59339693'
+          download_verified 'https://raw.githubusercontent.com/nullbog/soulsteads-test-plan/1045000750ffeab5f895fba776fcb55cc5e40689/scripts/personal_vertical_browser.py' "$fixture/personal_vertical_browser.py" '1209cc799b845376877df42b971f8814abe1cadf21e09e9bd1cd6cda1afbb3b4'
+          PERSONAL_VERTICAL_FIXTURE="$fixture/qualify_personal_vertical.py" python3 -B tests/package-user-service.py "$MANAGER_PACKAGE_BUNDLE" --compose
