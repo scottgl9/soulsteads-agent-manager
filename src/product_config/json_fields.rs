@@ -1,29 +1,30 @@
 //! Span edits for settings in an already validated JSON object.
 
 use anyhow::{Result, anyhow};
-use serde_json::value::RawValue;
+use serde_json::{Value, value::RawValue};
 use std::{collections::BTreeMap, ops::Range};
 
-/// Replace an integer or insert an absent field in a fixed product-owned object.
+/// Replace a value or insert an absent field in a fixed product-owned object.
 /// The caller validates duplicate keys and the full result with `strict_json`.
-pub(super) fn put_integer(
+pub(super) fn put_field(
     source: &mut String,
     section: Option<&str>,
     key: &str,
-    value: i64,
+    value: &Value,
 ) -> Result<()> {
     let root: &RawValue = serde_json::from_str(source).map_err(|_| invalid_json())?;
     let fields = members(root)?;
+    let value = value.to_string();
     let (range, replacement) = match section {
         Some(section) => match fields.get(section) {
-            Some(table) => edit_object(source, table, &members(table)?, key, value),
+            Some(table) => edit_object(source, table, &members(table)?, key, &value),
             None => insert_member(
                 source,
                 root,
                 &format!("\"{section}\": {{\"{key}\": {value}}}"),
             ),
         },
-        None => edit_object(source, root, &fields, key, value),
+        None => edit_object(source, root, &fields, key, &value),
     };
     source.replace_range(range, &replacement);
     Ok(())
@@ -34,11 +35,11 @@ fn edit_object(
     object: &RawValue,
     fields: &BTreeMap<String, &RawValue>,
     key: &str,
-    value: i64,
+    value: &str,
 ) -> (Range<usize>, String) {
     if let Some(field) = fields.get(key) {
         let start = offset(source, field);
-        (start..start + field.get().len(), value.to_string())
+        (start..start + field.get().len(), value.to_owned())
     } else {
         insert_member(source, object, &format!("\"{key}\": {value}"))
     }

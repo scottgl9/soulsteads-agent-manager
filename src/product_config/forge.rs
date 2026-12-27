@@ -1,6 +1,6 @@
 //! Manager's allowlisted database and queue capacity settings for Agent Forge.
 
-use super::json_fields::put_integer;
+use super::json_fields::put_field;
 use crate::{
     product_settings::{Change, Constraint, Field, FieldValue, Snapshot, validate_changes},
     strict_json,
@@ -67,7 +67,7 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
         if table.get(key).and_then(Value::as_i64) == Some(value) {
             continue;
         }
-        put_integer(&mut edited, Some(section), key, value)?;
+        put_field(&mut edited, Some(section), key, &Value::from(value))?;
         table.insert(key.into(), Value::from(value));
     }
     snapshot(&expected)?;

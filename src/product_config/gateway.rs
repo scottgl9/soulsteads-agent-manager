@@ -1,6 +1,6 @@
 //! Manager settings for an existing Gateway decision model.
 
-use super::json_fields::put_integer;
+use super::json_fields::put_field;
 use crate::{
     product_settings::{Change, Constraint, Field, FieldValue, Snapshot, validate_changes},
     strict_json,
@@ -32,7 +32,12 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
     }
     model.insert("timeout_ms".into(), Value::from(value));
     let mut edited = source.to_owned();
-    put_integer(&mut edited, Some("decision_model"), "timeout_ms", value)?;
+    put_field(
+        &mut edited,
+        Some("decision_model"),
+        "timeout_ms",
+        &Value::from(value),
+    )?;
     ensure!(
         parse(&edited)? == expected,
         "could not isolate the Gateway settings edit"

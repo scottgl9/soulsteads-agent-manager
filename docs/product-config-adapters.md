@@ -18,6 +18,7 @@ steps.
 | Agent Gateway | The Gateway `gateway.json` policy | Decision model timeout when a decision model is configured. |
 | Agent Workboard | The selected `--web-settings` JSON | Loopback web port. |
 | Agent Skillstore | The selected native `--web-settings` JSON | Loopback web port. |
+| ACP network server | The server JSON selected by `soulsteads-acp serve --config` | Network listener port. The bind address and client trust settings stay under the server operator's control. |
 
 Use each product's own setup tools for credentials, provider addresses, service
 identities, access policy, and persistent data paths. For an Agent Home using
