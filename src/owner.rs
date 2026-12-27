@@ -1,7 +1,11 @@
 //! Owner setup for the loopback web console. The private host API key remains
 //! independently available to trusted local CLI clients.
+#[path = "../vendor/soulsteads-platform/owner_input.rs"]
+mod owner_input;
+
 use anyhow::{Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
+use owner_input::{valid_password, valid_username};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -228,14 +232,6 @@ pub(crate) fn setup_browser_account(
     setup_account_locked(root, credentials).map_err(|_| BrowserSetupError::InvalidCredentials)
 }
 
-fn valid_username(name: &str) -> bool {
-    (1..=48).contains(&name.len())
-        && name.as_bytes()[0].is_ascii_alphanumeric()
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
 fn generated_password() -> String {
     Uuid::new_v4().simple().to_string()
 }
@@ -259,7 +255,7 @@ fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option
         .or(credentials.password.as_deref())
         .unwrap();
     ensure!(
-        (15..=512).contains(&password.len()) && password.chars().count() >= 15,
+        valid_password(password),
         "password must be at least 15 characters and at most 512 bytes"
     );
     let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
