@@ -1,6 +1,6 @@
 //! Workboard and Skillstore each consume a product-marked web settings file.
 
-use super::json_fields::put_field;
+use crate::product_json_fields::put_field;
 use crate::{
     product_settings::{
         Change, Constraint, Field, FieldValue, Product, Snapshot, validate_changes,
@@ -58,7 +58,7 @@ pub(super) fn patch(product: Product, source: &str, changes: &[Change]) -> Resul
         return Ok(source.to_owned());
     }
     let mut edited = source.to_owned();
-    put_field(&mut edited, None, PORT, &Value::from(port))?;
+    put_field(&mut edited, &[PORT], &Value::from(port))?;
     inspect(product, &edited)?;
     Ok(edited)
 }

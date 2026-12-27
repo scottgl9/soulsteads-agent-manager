@@ -1,6 +1,6 @@
 //! Allowlisted port for the native Soulsteads ACP network listener.
 
-use super::json_fields::put_field;
+use crate::product_json_fields::put_field;
 use crate::{
     product_settings::{Change, Constraint, Field, FieldValue, Snapshot, validate_changes},
     strict_json,
@@ -32,7 +32,7 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
     address.set_port(port);
     let value = Value::from(address.to_string());
     let mut edited = source.to_owned();
-    put_field(&mut edited, None, "listen", &value)?;
+    put_field(&mut edited, &["listen"], &value)?;
     expected.insert("listen".into(), value);
     ensure!(
         parse(&edited)? == expected,

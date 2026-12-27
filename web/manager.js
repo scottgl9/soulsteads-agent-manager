@@ -42,7 +42,7 @@
     hindsightHealth: "Hindsight readiness findings",
   };
   const filters = ["query", "group", "machine", "product", "finding", "serviceState", "outcome"];
-  const pageSize = 36;
+  let pageSize = 36, autoRefreshSeconds = 0, preferencesLoaded = false;
   const runtimeViews = {
     "Hermes": {
       kind: "hermes",
@@ -84,6 +84,7 @@
   let setupDefaults = null;
   let refreshSetup = null;
   let settingsDirty = () => false;
+  let productSettingsCleanup = null;
   window.addEventListener("beforeunload", event => {
     if (tab === "Settings" && settingsDirty()) { event.preventDefault(); event.returnValue = ""; }
   });
@@ -390,6 +391,7 @@
     $(id)?.focus();
   }
   function logout(message = "") {
+    productSettingsCleanup?.(); productSettingsCleanup = null;
     rememberSession("");
     closeBackup();
     $("machine-enrollment")?.close();
@@ -410,6 +412,8 @@
     inspectedMachine = null;
     policyDraft = null;
     readAt = 0;
+    preferencesLoaded = false; pageSize = 36; autoRefreshSeconds = 0;
+    document.documentElement.classList.remove("compact-inventory");
     fleet = [];
     apps = [];
     receipts = [];
@@ -656,6 +660,7 @@
     };
     await Promise.all(endpoints.map(refreshSource));
     if (session !== current) return;
+    if (!preferencesLoaded) void loadPreferences();
     if ($("shell").hidden) {
       if (!restoring) {
         logout("Manager unavailable.");
@@ -668,6 +673,19 @@
     }
     lock(false);
     return request === fleetRead && vaultToken === activeVaultSession() ? refreshedFleet : null;
+  }
+  async function loadPreferences() {
+    const current = session;
+    try {
+      const result = await api("product-config/%40manager/manager");
+      if (current !== session) return;
+      const fields = new Map(result.snapshot.fields.map(field => [field.id, field.value.value]));
+      const size = fields.get("page_size"), interval = fields.get("refresh_seconds"), compact = fields.get("compact");
+      if (Number.isSafeInteger(size) && size >= 12 && size <= 96) pageSize = size;
+      if (Number.isSafeInteger(interval) && interval >= 0 && interval <= 3600) autoRefreshSeconds = interval;
+      document.documentElement.classList.toggle("compact-inventory", compact === true);
+      preferencesLoaded = true;
+    } catch { /* Keep usable built-in defaults when preferences are unavailable. */ }
   }
   function absorbSource(name, data, started) {
     available[name] = !!data;
@@ -2836,6 +2854,7 @@
       kind = $("product").value,
       q = $("query").value.toLowerCase().trim();
     const out = $("content");
+    if (tab !== "Product settings" && productSettingsCleanup) { productSettingsCleanup(); productSettingsCleanup = null; }
     if (["Settings", "Product settings"].includes(tab) && out.dataset.settingsActive === tab && out.firstChild) return;
     delete out.dataset.settingsActive;
     if (policyDraft?.target !== (machineInspection || null)) policyDraft = null;
@@ -2915,7 +2934,7 @@
     if (tab === "Product settings") {
       $("scope").textContent = "Host-granted configuration";
       out.dataset.settingsActive = tab;
-      window.ManagerProductSettings.render(out, { api, fleet, names });
+      productSettingsCleanup = window.ManagerProductSettings.render(out, { api, names, onApplied: loadPreferences });
       return;
     }
     if (tab === "Settings") {
@@ -3413,6 +3432,7 @@
   restoreRoute(history.state);
   setInterval(() => {
     if ($("shell").hidden || busy) return;
+    if (autoRefreshSeconds && readAt && Date.now() - readAt >= autoRefreshSeconds * 1000 && !["Settings", "Product settings", "Setup", "Vault"].includes(tab)) { void refresh(); return; }
     if (tab === "Storage") { storage.tick(); return; }
     if (tab === "Containers") { containers.tick(); return; }
     const updated = formatReadTime();

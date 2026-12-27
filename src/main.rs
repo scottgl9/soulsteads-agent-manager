@@ -2,6 +2,23 @@
 // consume it until all system-scope policy consumers have been qualified.
 #[cfg_attr(not(test), allow(dead_code))]
 mod admin_static;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_store.rs"]
+#[allow(clippy::collapsible_if)] // Keep shared source compatible with its Rust 1.85 MSRV.
+mod config_store;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_cli.rs"]
+mod config_cli;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_postgres.rs"]
+mod config_postgres;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/config_sqlite.rs"]
+mod config_sqlite;
 mod disk;
 mod docker;
 mod enrollment;
@@ -9,14 +26,24 @@ mod hermes;
 mod hermes_plugins;
 mod hermes_skillstore_plugin;
 mod journal;
+mod manager_preferences;
 mod messaging_artifact;
 mod node;
 mod owner;
 mod pairing;
 mod paths;
 mod policy_edit;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/product_adapter.rs"]
+mod product_adapter;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/product_json_fields.rs"]
+mod product_json_fields;
 mod product_config;
 mod product_config_audit;
+mod product_storage_cli;
 #[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/strict_json.rs"]
@@ -211,9 +238,20 @@ enum Command {
 }
 #[derive(Subcommand)]
 enum ProductSettingsCommand {
+    /// Review and configure local or shared portable settings storage.
+    Storage {
+        #[command(flatten)]
+        args: config_cli::StorageArgs,
+    },
     Inspect,
-    Preview { revision: String, changes: PathBuf },
-    Apply { review: String, changes: PathBuf },
+    Preview {
+        revision: String,
+        changes: PathBuf,
+    },
+    Apply {
+        review: String,
+        changes: PathBuf,
+    },
 }
 #[derive(Subcommand)]
 enum RemoteInstallCommand {
@@ -247,22 +285,43 @@ async fn main() -> Result<()> {
         } => {
             let paths = paths::ManagerPaths::user(&root.canonicalize()?);
             owner::private_root(paths.state())?;
-            let fleet = transport::Fleet::load(&paths)?;
-            let machine = fleet
-                .machine
-                .iter()
-                .find(|m| m.id == node)
-                .ok_or_else(|| anyhow::anyhow!("unknown machine"))?;
+            let own = node == "@manager" && product == product_settings::Product::Manager;
             ensure!(
-                machine.vault_ssh.is_none(),
+                node != "@manager" || own,
+                "unknown product for this Manager"
+            );
+            let fleet = if own {
+                None
+            } else {
+                Some(transport::Fleet::load(&paths)?)
+            };
+            let machine = if let Some(fleet) = &fleet {
+                Some(
+                    fleet
+                        .machine
+                        .iter()
+                        .find(|m| m.id == node)
+                        .ok_or_else(|| anyhow::anyhow!("unknown machine"))?,
+                )
+            } else {
+                None
+            };
+            ensure!(
+                machine.is_none_or(|m| m.vault_ssh.is_none()),
                 "Vault-backed SSH requires an unlocked browser session; use Product settings in the web console"
             );
+            let audit_node = if own { "manager-self" } else { &node };
+            if let ProductSettingsCommand::Storage { args } = operation {
+                product_storage_cli::run(&paths, machine, &node, product, &args).await?;
+                return Ok(());
+            }
             let read_changes = |path: PathBuf| -> Result<Vec<product_settings::Change>> {
                 let text = settings::read_private(&path)?;
                 ensure!(text.len() <= 16 * 1024, "changes file exceeds size limit");
                 Ok(serde_json::from_str(&text)?)
             };
             let operation = match operation {
+                ProductSettingsCommand::Storage { .. } => unreachable!(),
                 ProductSettingsCommand::Inspect => node::product_config::Operation::Inspect,
                 ProductSettingsCommand::Preview { revision, changes } => {
                     node::product_config::Operation::Preview {
@@ -282,7 +341,7 @@ async fn main() -> Result<()> {
                 product_config_audit::record(
                     paths.state(),
                     attempt,
-                    &node,
+                    audit_node,
                     product,
                     review,
                     "cli",
@@ -293,9 +352,13 @@ async fn main() -> Result<()> {
                 None
             };
             let vault = vault::Vault::configured(&paths)?;
-            let result = machine
-                .product_config(&paths, vault::Access::new(&vault, None), product, operation)
-                .await;
+            let result = if let Some(machine) = machine {
+                machine
+                    .product_config(&paths, vault::Access::new(&vault, None), product, operation)
+                    .await
+            } else {
+                manager_preferences::run(paths.state(), operation)
+            };
             if let Some((attempt, review)) = audit {
                 let outcome =
                     if matches!(&result, Ok(node::product_config::Outcome::Applied { .. })) {
@@ -306,7 +369,7 @@ async fn main() -> Result<()> {
                 product_config_audit::record(
                     paths.state(),
                     attempt,
-                    &node,
+                    audit_node,
                     product,
                     &review,
                     "cli",

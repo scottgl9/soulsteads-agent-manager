@@ -2,6 +2,7 @@ mod app_login;
 mod containers;
 mod hermes_skillstore_plugin;
 mod product_config;
+mod product_storage;
 mod skillstore_backup;
 use crate::{
     disk::{MachineReport, Sample, Store as StorageStore},
@@ -52,6 +53,8 @@ struct Manager {
     native_reviews: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, PendingNativeReview>>,
     product_reviews:
         std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_config::Pending>>,
+    storage_reviews:
+        std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_storage::Pending>>,
     backup: skillstore_backup::BackupState,
     plugin_reviews: hermes_skillstore_plugin::Reviews,
     journal: std::sync::Mutex<crate::journal::Journal>,
@@ -1458,9 +1461,25 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         install_readers: Arc::new(Semaphore::new(2)),
         native_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         product_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
+        storage_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         backup: skillstore_backup::BackupState::new(),
         plugin_reviews: hermes_skillstore_plugin::Reviews::default(),
     });
+    {
+        // Drop expired connection profiles even when nobody opens another review.
+        let app = Arc::downgrade(&app);
+        tokio::spawn(async move {
+            let mut timer = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                timer.tick().await;
+                let Some(app) = app.upgrade() else { break };
+                if let Ok(mut pending) = app.storage_reviews.lock() {
+                    let now = std::time::Instant::now();
+                    pending.retain(|_, review| review.expires > now);
+                }
+            }
+        });
+    }
     #[cfg(feature = "vault")]
     {
         let app = Arc::downgrade(&app);
@@ -1528,6 +1547,24 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
                 (
                     [("content-type", "text/javascript; charset=utf-8")],
                     include_str!("../web/software.js"),
+                )
+            }),
+        )
+        .route(
+            "/config-storage.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../vendor/soulsteads-platform/config-storage.js"),
+                )
+            }),
+        )
+        .route(
+            "/config-storage.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("../vendor/soulsteads-platform/config-storage.css"),
                 )
             }),
         )
@@ -1716,6 +1753,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .merge(vault_api)
         .merge(enrollment_api)
         .merge(product_config::routes())
+        .merge(product_storage::routes())
         .merge(containers::routes())
         .merge(skillstore_backup::routes())
         .merge(hermes_skillstore_plugin::routes())

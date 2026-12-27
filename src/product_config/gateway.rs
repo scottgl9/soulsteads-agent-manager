@@ -1,6 +1,6 @@
 //! Manager settings for an existing Gateway decision model.
 
-use super::json_fields::put_field;
+use crate::product_json_fields::put_field;
 use crate::{
     product_settings::{Change, Constraint, Field, FieldValue, Snapshot, validate_changes},
     strict_json,
@@ -34,8 +34,7 @@ pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
     let mut edited = source.to_owned();
     put_field(
         &mut edited,
-        Some("decision_model"),
-        "timeout_ms",
+        &["decision_model", "timeout_ms"],
         &Value::from(value),
     )?;
     ensure!(

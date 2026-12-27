@@ -1471,3 +1471,6 @@ iframe {
 .machine-host-guide label { display: grid; gap: 4px; margin: 10px 0; }
 .machine-host-guide input { width: 100%; min-width: 0; }
 .machine-host-guide pre:empty { display: none; }
+
+/* Owner preference: increase inventory density without changing control size. */
+.compact-inventory .inventory-row { padding-block: 4px; min-height: 48px; }

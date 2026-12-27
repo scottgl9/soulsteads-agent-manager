@@ -47,7 +47,7 @@ class CollectorTests(unittest.TestCase):
         vendor = ROOT / "vendor"
         manifest_path = vendor / "soulsteads-platform/components.json"
         manifest = json.loads(manifest_path.read_bytes())
-        self.assertEqual(manifest["source_commit"], "84686979287b9cbf2cd3a4dafad3e63b7eda9750")
+        self.assertEqual(manifest["source_commit"], "b3ed26d752e6d33c8430f09cf9478050fd00a26b")
         self.assertEqual(manifest["repository"], "https://github.com/soulsteads/soulsteads-platform")
         self.assertEqual(manifest["schema_version"], 1)
         sources = {
@@ -57,6 +57,14 @@ class CollectorTests(unittest.TestCase):
             "rust-product-settings": ("crates/platform-config/src/product_settings.rs", "product_settings.rs"),
             "rust-owner-input": ("crates/platform-auth/src/owner_input.rs", "owner_input.rs"),
             "rust-systemd-literal": ("crates/platform-service/src/systemd_literal.rs", "systemd_literal.rs"),
+            "rust-config-store": ("crates/platform-config-store/src/config_store.rs", "config_store.rs"),
+            "rust-config-postgres": ("crates/platform-config-store/src/config_postgres.rs", "config_postgres.rs"),
+            "rust-config-sqlite": ("crates/platform-config-store/src/config_sqlite.rs", "config_sqlite.rs"),
+            "rust-config-cli": ("crates/platform-config-store/src/config_cli.rs", "config_cli.rs"),
+            "rust-product-adapter": ("crates/platform-product-adapters/src/product_adapter.rs", "product_adapter.rs"),
+            "rust-product-json-fields": ("crates/platform-product-adapters/src/product_json_fields.rs", "product_json_fields.rs"),
+            "ui-config-storage": ("ui/config-storage.js", "config-storage.js"),
+            "ui-config-storage-css": ("ui/config-storage.css", "config-storage.css"),
         }
         self.assertEqual(set(manifest["components"]), set(sources))
         expected_files = {"soulsteads-platform/components.json",

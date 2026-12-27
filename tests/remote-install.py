@@ -112,6 +112,18 @@ LogLevel ERROR
     assert settings('apply', reviewed, changes, check=False).returncode != 0
     assert any(e['outcome'] == 'applied' for e in json.loads(run(manager, 'product-settings-audit', base).stdout))
     print('Restricted SSH product settings review, stale refusal, audit and apply passed.')
+    storage_plan = json.loads(settings('storage', 'sqlite', '--json').stdout)
+    stored = json.loads(settings('storage', 'sqlite', '--json', '--confirm', storage_plan['confirmation']).stdout)
+    assert stored['backend'] == 'sqlite' and stored['revision'] == 1
+    router.write_text(router.read_text().replace('refresh_seconds: 90', 'refresh_seconds: 100'))
+    assert json.loads(settings('storage', 'status', '--json').stdout)['local_changed']
+    stale = json.loads(settings('storage', 'sync', '--json').stdout)
+    router.write_text(router.read_text().replace('refresh_seconds: 100', 'refresh_seconds: 110'))
+    assert settings('storage', 'sync', '--json', '--confirm', stale['confirmation'], check=False).returncode != 0
+    sync = json.loads(settings('storage', 'sync', '--json').stdout)
+    assert not json.loads(settings('storage', 'sync', '--json', '--confirm', sync['confirmation']).stdout)['local_changed']
+    router.write_text(router.read_text().replace('refresh_seconds: 110', 'refresh_seconds: 90'))
+    print('Restricted SSH SQLite status, reviewed sync and stale refusal passed.')
     policy.write_text(policy_text(installed, False))
     def cli(product, *operation, check=True):
         return run(manager, 'remote-install', base, 'remote', product, *operation, check=check)
@@ -161,7 +173,7 @@ LogLevel ERROR
         node = shutil.which('node') or '/home/linuxbrew/.linuxbrew/bin/node'
         browser_tmp = tempfile.mkdtemp(prefix='mb-', dir='/tmp')
         try:
-            browser_env = dict(env, TMPDIR=browser_tmp, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'))
+            browser_env = dict(env, TMPDIR=browser_tmp, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'), TEST_PG_PROFILE=os.environ.get('TEST_PG_PROFILE',''))
             result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-install-browser.cjs')), origin, key, str(installed_web / 'soulsteads-agent-messaging-v0.7.0')], env=browser_env, text=True, capture_output=True, timeout=90)
         finally:
             shutil.rmtree(browser_tmp)
@@ -182,7 +194,7 @@ LogLevel ERROR
         assert origin == f'http://127.0.0.1:{manager_port}'
         browser_tmp = tempfile.mkdtemp(prefix='mb-', dir='/tmp')
         try:
-            browser_env = dict(env, TMPDIR=browser_tmp, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'))
+            browser_env = dict(env, TMPDIR=browser_tmp, NODE_PATH=os.environ['NODE_PATH'], CHROMIUM=os.environ['CHROMIUM'], CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'), TEST_PG_PROFILE=os.environ.get('TEST_PG_PROFILE',''))
             result = subprocess.run([node, str(pathlib.Path(__file__).with_name('remote-vault-install.cjs')), origin, str(base / 'client')], env=browser_env, text=True, capture_output=True, timeout=120)
         finally:
             shutil.rmtree(browser_tmp)

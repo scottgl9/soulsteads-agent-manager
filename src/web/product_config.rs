@@ -32,13 +32,60 @@ fn machine<'a>(app: &'a App, node: &str) -> Result<&'a Machine, Code> {
         .find(|m| m.id == node)
         .ok_or(Code::NOT_FOUND)
 }
+const SELF_NODE: &str = "@manager";
+pub(super) fn vault_binding(
+    app: &App,
+    node: &str,
+    product: Product,
+    session: VaultSession,
+) -> Result<Option<uuid::Uuid>, Code> {
+    if node == SELF_NODE {
+        if product != Product::Manager {
+            return Err(Code::NOT_FOUND);
+        }
+        Ok(None)
+    } else {
+        if !crate::product_config::supported(product) {
+            return Err(Code::NOT_FOUND);
+        }
+        Ok(machine(app, node)?.vault_ssh.as_ref().and(session.0))
+    }
+}
+pub(super) fn audit_node(node: &str) -> &str {
+    if node == SELF_NODE {
+        "manager-self"
+    } else {
+        node
+    }
+}
+pub(super) async fn operation(
+    app: &App,
+    node: &str,
+    product: Product,
+    session: VaultSession,
+    request: Operation,
+) -> Result<Outcome, Code> {
+    vault_binding(app, node, product, session)?;
+    if node == SELF_NODE {
+        let root = app.paths.state().to_owned();
+        tokio::task::spawn_blocking(move || crate::manager_preferences::run(&root, request))
+            .await
+            .map_err(storage_error)?
+            .map_err(|_| Code::CONFLICT)
+    } else {
+        machine(app, node)?
+            .product_config(&app.paths, app.access(session), product, request)
+            .await
+            .map_err(node_error)
+    }
+}
 async fn catalog(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, Code> {
     native_owner(&app, &headers)?;
     Ok(Json(
-        json!({"products":["messaging", "router", "harness", "computer", "forge", "gateway", "home", "workboard", "skillstore", "acp"], "machines": app.fleet.machine.iter().map(|m| &m.id).collect::<Vec<_>>()}),
+        json!({"products":["messaging", "router", "harness", "computer", "forge", "gateway", "home", "workboard", "skillstore", "acp", "manager"], "machines": app.fleet.machine.iter().map(|m| &m.id).collect::<Vec<_>>()}),
     ))
 }
 async fn inspect(
@@ -48,18 +95,12 @@ async fn inspect(
     axum::extract::Path((node, product)): axum::extract::Path<(String, Product)>,
 ) -> Result<Json<Outcome>, Code> {
     native_owner(&app, &headers)?;
-    if !crate::product_config::supported(product) {
-        return Err(Code::NOT_FOUND);
-    }
     let _permit = app
         .install_readers
         .clone()
         .try_acquire_owned()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let result = machine(&app, &node)?
-        .product_config(&app.paths, app.access(session), product, Operation::Inspect)
-        .await
-        .map_err(node_error)?;
+    let result = operation(&app, &node, product, session, Operation::Inspect).await?;
     native_owner(&app, &headers)?;
     Ok(Json(result))
 }
@@ -71,28 +112,23 @@ async fn preview(
     Json(input): Json<Preview>,
 ) -> Result<Json<Value>, Code> {
     let token = native_owner(&app, &headers)?;
-    if !crate::product_config::supported(product) {
-        return Err(Code::NOT_FOUND);
-    }
     let _permit = app
         .install_readers
         .clone()
         .try_acquire_owned()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let target = machine(&app, &node)?;
-    let vault = target.vault_ssh.as_ref().and(session.0);
-    let result = target
-        .product_config(
-            &app.paths,
-            app.access(session),
-            product,
-            Operation::Preview {
-                revision: input.revision,
-                changes: input.changes.clone(),
-            },
-        )
-        .await
-        .map_err(node_error)?;
+    let vault = vault_binding(&app, &node, product, session)?;
+    let result = operation(
+        &app,
+        &node,
+        product,
+        session,
+        Operation::Preview {
+            revision: input.revision,
+            changes: input.changes.clone(),
+        },
+    )
+    .await?;
     let Outcome::Previewed {
         review, snapshot, ..
     } = result
@@ -144,8 +180,7 @@ async fn apply(
     Json(input): Json<Ticket>,
 ) -> Result<Json<Value>, Code> {
     let token = native_owner(&app, &headers)?;
-    let target = machine(&app, &node)?;
-    let vault = target.vault_ssh.as_ref().and(session.0);
+    let vault = vault_binding(&app, &node, product, session)?;
     let permit = app
         .install_readers
         .clone()
@@ -167,7 +202,7 @@ async fn apply(
     crate::product_config_audit::record(
         app.paths.state(),
         input.ticket,
-        &node,
+        audit_node(&node),
         product,
         &p.review,
         "browser",
@@ -180,23 +215,20 @@ async fn apply(
             .is_ok_and(|mode| session_active(&app, &token, mode))
             && Instant::now() < p.expires;
         let success = if active {
-            match machine(&app, &node) {
-                Ok(target) => matches!(
-                    target
-                        .product_config(
-                            &app.paths,
-                            app.access(session),
-                            product,
-                            Operation::Apply {
-                                review: p.review.clone(),
-                                changes: p.changes
-                            }
-                        )
-                        .await,
-                    Ok(Outcome::Applied { .. })
-                ),
-                Err(_) => false,
-            }
+            matches!(
+                operation(
+                    &app,
+                    &node,
+                    product,
+                    session,
+                    Operation::Apply {
+                        review: p.review.clone(),
+                        changes: p.changes
+                    }
+                )
+                .await,
+                Ok(Outcome::Applied { .. })
+            )
         } else {
             false
         };
@@ -204,7 +236,7 @@ async fn apply(
         if crate::product_config_audit::record(
             app.paths.state(),
             input.ticket,
-            &node,
+            audit_node(&node),
             product,
             &p.review,
             "browser",
