@@ -507,6 +507,20 @@ Use the exact revision printed by the preview and save the displayed destination
 
 Installation creates a new versioned directory and receipt without replacing a prior installation or changing a running service. To roll back a later host-managed activation, the host owner reviews the previous service or launcher configuration and points it back to the known previous installation, then verifies that application independently. Do not delete or overwrite the reviewed destination while an outcome is uncertain. Removing an unused installation and changing service policy remain host-owner actions.
 
+For a previous Messaging executable on Linux x86-64, the host owner can check
+the supported historical v0.6.0 or current v0.7.0 executable against a fixed
+release pin before planning a switch:
+
+```sh
+soulsteads-agent-manager verify-messaging-candidate v0.6.0 /absolute/path/to/soulsteads-messaging
+```
+
+This read-only check identifies the executable bytes at the time of the check;
+it does not enroll the path, authorize a switch, verify a service, or check
+runtime health. For another version or platform without a reviewed pin, retain
+the existing installation and use the product's own verified recovery process.
+An executable's reported version alone does not establish its identity.
+
 The restricted OpenSSH acceptance fixture uses a disposable loopback server and the exact pinned Messaging v0.7.0 and Workboard v0.5.0 x86-64 archives. It verifies CLI and browser review, host staging, refusals, audit, receipt readback and a Vault-backed SSH binding without a user service. Other product artifacts, ARM64 and a cross-host network need their own environment-specific qualification. No automatic rollback or runtime health assertion is made by package installation.
 
 ### Recover an unconfirmed SSH installation

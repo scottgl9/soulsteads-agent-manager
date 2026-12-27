@@ -31,6 +31,7 @@ mod manager_preferences;
 #[path = "../vendor/soulsteads-platform/messaging_settings.rs"]
 mod messaging_settings;
 mod messaging_artifact;
+mod native_candidate;
 mod node;
 mod owner;
 mod pairing;
@@ -98,6 +99,11 @@ enum Command {
     /// List the fixed official asset URLs and checksums for a supported product.
     RemoteInstallCatalog {
         product: messaging_artifact::NativeProduct,
+    },
+    /// Verify a supported Messaging executable against a fixed release pin.
+    VerifyMessagingCandidate {
+        version: native_candidate::MessagingVersion,
+        binary: PathBuf,
     },
     /// Verify an official archive and stage it exclusively in a private host directory.
     StageNativeArtifact {
@@ -402,6 +408,14 @@ async fn main() -> Result<()> {
             println!(
                 "{}",
                 serde_json::to_string_pretty(&messaging_artifact::catalog(product))?
+            );
+        }
+        Command::VerifyMessagingCandidate { version, binary } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&native_candidate::verify_messaging(
+                    &binary, version
+                )?)?
             );
         }
         Command::StageNativeArtifact {
