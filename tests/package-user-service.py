@@ -126,11 +126,25 @@ def main():
     ok = False
     cleanup_ok = True
     try:
-        result = subprocess.run(['/bin/bash', str(BUNDLE / 'install.sh'), '--binary',
-                                 str(SOURCE), '--port', str(port)], cwd=BUNDLE,
-                                capture_output=True, text=True, timeout=45)
-        require(result.returncode == 0 and 'account-enrollment' in result.stdout,
-                'installer did not confirm enrollment-capable service')
+        install = ['/bin/bash', str(BUNDLE / 'install.sh'), '--binary', str(SOURCE),
+                   '--port', str(port)]
+        if compose:
+            # The catalog task exercises explicit host-issued enrollment.
+            install.append('--require-setup-code')
+        result = subprocess.run(install, cwd=BUNDLE, capture_output=True, text=True, timeout=45)
+        require(result.returncode == 0, stage)
+        stage = 'first-owner instructions and private setup files'
+        launcher = STATE / 'open-setup.html'
+        proof = STATE / 'owner-enrollment.json'
+        require(url in result.stdout and not re.search(r'[0-9a-f]{64}', result.stdout + result.stderr),
+                stage)
+        if compose:
+            require(f'{EXE} account-enrollment {STATE}' in result.stdout
+                    and missing(launcher) and missing(proof), stage)
+        else:
+            require(str(launcher) in result.stdout and 'account-enrollment' not in result.stdout
+                    and launcher.is_file() and not launcher.is_symlink() and owned(launcher, 0o600)
+                    and proof.is_file() and not proof.is_symlink() and owned(proof, 0o600), stage)
         stage = 'exact installed binary and private state'
         require(EXE.is_file() and not EXE.is_symlink() and owned(EXE, 0o700)
                 and EXE.read_bytes() == SOURCE.read_bytes(), stage)
@@ -150,9 +164,9 @@ def main():
                                     timeout=290)
             require(result.returncode == 0 and check_service(url) == pid, stage)
         else:
-            stage = 'sandboxed browser enrollment and restart'
+            stage = 'sandboxed private first-owner registration and restart'
             result = subprocess.run(['node', str(ROOT / 'tests/package-user-service.cjs'),
-                                    str(EXE), str(STATE), url], timeout=90)
+                                     str(STATE), url], timeout=90)
             require(result.returncode == 0, stage)
             check_service(url)
         ok = True
@@ -187,7 +201,7 @@ def main():
         if compose:
             print('PASS: actual packaged Manager user service served complete three-receipt reviewed task; same PID and exact unit, guarded cleanup')
         else:
-            print('PASS: actual packaged Manager rootless user service enrollment, restart and cleanup')
+            print('PASS: actual packaged Manager rootless user service private registration, restart and cleanup')
         return 0
     return 1
 

@@ -4,9 +4,10 @@ const {execFileSync} = require("node:child_process");
 const {randomBytes} = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
+const {pathToFileURL} = require("node:url");
 const {chromium} = require("playwright");
 
-const [bin, root, url] = process.argv.slice(2);
+const [root, url] = process.argv.slice(2);
 let stage = "browser launch";
 async function go() {
   assert.match(url, /^http:\/\/127\.0\.0\.1:[0-9]+$/);
@@ -14,20 +15,30 @@ async function go() {
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(8000);
-    await page.route("**/*", route => new URL(route.request().url()).origin === url
-      ? route.continue() : route.abort());
-    stage = "issue synthetic owner code";
-    const code = execFileSync("python3", [path.join(__dirname, "owner_enrollment_fixture.py"), bin, root],
-      {encoding: "utf8"}).trim();
-    assert.ok(/^[0-9a-f]{32}$/.test(code));
+    const launcher = path.join(root, "open-setup.html");
+    const file = pathToFileURL(launcher).href;
+    await page.route("**/*", route => {
+      const request = route.request();
+      if (new URL(request.url()).origin === url ||
+          (request.url() === file && request.isNavigationRequest() && request.frame() === page.mainFrame()))
+        return route.continue();
+      return route.abort();
+    });
+    stage = "open private first-owner launcher";
+    await page.goto(file);
+    await page.getByRole("heading", {name:"Create your account", exact:true}).waitFor();
+    assert.equal(page.url(), url + "/setup/open");
+    assert.equal(await page.getByLabel("One-time enrollment code").count(), 0);
+    assert.ok(!fs.existsSync(launcher));
     const password = "disposable owner " + randomBytes(16).toString("hex");
-    stage = "enroll owner";
-    await page.goto(url);
-    await page.getByLabel("One-time enrollment code").fill(code);
+    stage = "register owner";
     await page.getByLabel("Username", {exact:true}).fill("owner");
     await page.getByLabel("Password", {exact:true}).fill(password);
     await page.getByRole("button", {name:"Create account", exact:true}).click();
+    await page.getByRole("heading", {name:"Account created", exact:true}).waitFor();
+    await page.getByRole("link", {name:"Sign in", exact:true}).click();
     await page.getByRole("heading", {name:"Sign in", exact:true}).waitFor();
+    assert.equal(page.url(), url + "/");
     const record = fs.readFileSync(path.join(root, "owner-account.json"));
     assert.ok(JSON.parse(record).hash.startsWith("$argon2id$"));
     assert.ok(!record.includes(password));
@@ -67,7 +78,7 @@ async function go() {
     await page.getByRole("button", {name:"Sign out"}).click();
     assert.equal((await logout).status(),204);
     assert.equal((await fetch(url + "/api/fleet",{headers:{authorization:newHeader}})).status,401);
-    console.log("PASS: real installed service owner enrollment, sign-in, restart persistence and logout");
+    console.log("PASS: real installed service private registration, sign-in, restart persistence and logout");
   } finally { await browser.close(); }
 }
 go().catch(() => {console.error("FAIL: packaged browser stage: " + stage);process.exitCode=1;});
