@@ -61,7 +61,7 @@ pub(crate) fn launch(port: Option<u16>, setup: Option<PathBuf>) -> Result<()> {
         .and_then(Path::parent)
         .map(Path::to_path_buf)
         .unwrap_or_else(|| home.join(".soulsteads/manager"));
-    let port = match port {
+    let port = match crate::product_app::preferred_port("manager", port)? {
         Some(port) => port,
         None => local_port(&root)?.unwrap_or(7810),
     };

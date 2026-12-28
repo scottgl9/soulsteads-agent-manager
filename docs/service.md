@@ -86,7 +86,7 @@ To update the CLI, run `brew upgrade soulsteads/manager/soulsteads-agent-manager
 
 To recreate a removed user service while keeping an existing private Manager directory and the same installed executable, run `soulsteads-agent-manager service install --port PORT`. The installer validates the existing configuration and refuses to replace an existing service definition. Use the original port. The standalone installer offers the equivalent `--reuse-state` option.
 
-For the optional Linux native desktop client, run `soulsteads-agent-manager app`. Use `--port PORT` for a non-default console or `--open-setup /absolute/path/open-setup.html` to open the private first-account launcher. Install the desktop client separately.
+For the optional Linux native desktop client, run `soulsteads-agent-manager app`. The app uses an explicit `--port PORT` first, then `$XDG_CONFIG_HOME/soulsteads/desktop/manager.port` (or `~/.config/soulsteads/desktop/manager.port`), then the local Manager configuration. It automatically opens a pending private launcher only when it matches that port; `--open-setup /absolute/path/open-setup.html` selects one explicitly. Install the desktop client separately.
 
 Manage the installed user service with `soulsteads-agent-manager service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, and `disable`. `service uninstall --yes` removes the user service definition and keeps Manager configuration and data.
 

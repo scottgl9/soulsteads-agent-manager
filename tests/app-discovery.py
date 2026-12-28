@@ -12,11 +12,16 @@ with tempfile.TemporaryDirectory(prefix='manager-app-') as d:
  (root/'key').write_text(secrets.token_hex(32));(root/'owner-enrollment-required').touch()
  (root/'node.toml').write_text("id='local'\n[[resource]]\nid='console'\nkind='manager'\nport="+str(port)+"\n")
  (root/'fleet.toml').write_text("[[machine]]\nid='local'\nlocal='"+str(root/'node.toml')+"'\n")
- env=dict(os.environ,HOME=str(home),DISPLAY=':99')
+ env=dict(os.environ,HOME=str(home),DISPLAY=':99',XDG_CONFIG_HOME=str(home/'.config'))
  subprocess.run([exe,'account-local-setup',root,'--port',str(port)],check=True,env=env)
  def run(*args):return subprocess.run([exe,'app',*args],env=env,capture_output=True,text=True,timeout=10)
  result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')],result.stderr
  other=port+1 if port<65535 else port-1
  result=run('--port',str(other));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
  assert run('--port',str(other),'--open-setup',str(root/'open-setup.html')).returncode!=0
+ preference=home/'.config/soulsteads/desktop/manager.port';preference.parent.mkdir(parents=True);preference.write_text(str(other)+'\n')
+ result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
+ result=run('--port',str(port));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')]
+ preference.write_text('not-a-port');assert run().returncode!=0
+ assert run('--port',str(port)).returncode==0
  print('PASS Manager custom port, automatic matching launcher, and mismatch refusal')

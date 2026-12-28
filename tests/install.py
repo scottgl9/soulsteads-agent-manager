@@ -109,7 +109,7 @@ def test_install(platform, require_code=False):
 
         def invoke(*args):
             return subprocess.run(['/bin/bash', ROOT / 'install.sh', *args], env=env, cwd=home,
-                                  capture_output=True, text=True, timeout=30)
+                                  capture_output=True, text=True, timeout=30, preexec_fn=lambda: os.umask(0o002))
 
         assert invoke('--help').returncode == 0, 'installer help unavailable'
         assert invoke('--port', '0').returncode != 0 and not state.exists()
@@ -134,6 +134,8 @@ def test_install(platform, require_code=False):
                     f'--user show --all -p DropInPaths {unit}', f'--user enable --now {unit}',
                 ], calls
             assert url in result.stdout
+            unit_file = (home / '.config/systemd/user' / f'{NAME}.service') if platform == 'Linux' else (home / 'Library/LaunchAgents/com.soulsteads.agent-manager.plist')
+            assert unit_file.stat().st_mode & 0o022 == 0 and unit_file.parent.stat().st_mode & 0o022 == 0
             key = (state / 'key').read_text().strip()
             assert len(key) == 64 and key not in result.stdout + result.stderr
             assert state.stat().st_mode & 0o777 == 0o700
