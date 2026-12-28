@@ -39,7 +39,7 @@ let stage = 'browser startup';
     await page.getByLabel('Compact inventory rows', {exact:true}).check();
     await page.getByRole('button',{name:'Review changes',exact:true}).click();
     await page.getByRole('button',{name:'Confirm and apply',exact:true}).click();
-    await page.getByText(/Applied. Restart/).waitFor();
+    await page.getByText('Applied. Manager preferences take effect now. Inspect again to make another change.', {exact:true}).waitFor();
     await page.waitForFunction(() => document.documentElement.classList.contains('compact-inventory'));
     await page.getByRole('button',{name:'Inspect',exact:true}).click();
     await page.getByRole('button',{name:'Save in SQLite',exact:true}).click();
