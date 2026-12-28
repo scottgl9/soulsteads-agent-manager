@@ -86,8 +86,9 @@
   let refreshSetup = null;
   let settingsDirty = () => false;
   let productSettingsCleanup = null;
+  const unsavedSettings = () => tab === "Settings" ? settingsDirty() : tab === "Product settings" && Boolean(productSettingsCleanup?.dirty());
   window.addEventListener("beforeunload", event => {
-    if (tab === "Settings" && settingsDirty()) { event.preventDefault(); event.returnValue = ""; }
+    if (unsavedSettings()) { event.preventDefault(); event.returnValue = ""; }
   });
   let routeIndex = 0;
   let nextRoute = 0;
@@ -372,7 +373,7 @@
     updateRoute();
   }
   function navigate(name, apply = () => {}) {
-    if (tab === "Settings" && name !== "Settings" && settingsDirty() && !window.confirm("Discard unsaved settings changes?")) return;
+    if (name !== tab && unsavedSettings() && !window.confirm("Discard unsaved settings changes?")) return;
     saveRoute();
     closeBackup();
     tab = name;
@@ -3535,6 +3536,11 @@
   };
   $("manualHermes").onclick = () => manualHermes($("machine").value);
   window.addEventListener("popstate", (event) => {
+    const destination = tabs[views.indexOf(new URLSearchParams(location.search).get("view"))] || "Overview";
+    if (destination !== tab && unsavedSettings() && !window.confirm("Discard unsaved settings changes?")) {
+      updateRoute(true);
+      return;
+    }
     if ($("confirm").open) cancelConfirmation();
     if ($("workspace").open) $("workspace").close();
     const formerAgent = inspectedAgent;
@@ -3581,7 +3587,7 @@
       void refreshVaultInventory();
     }
   });
-  $("logout").onclick = () => logout();
+  $("logout").onclick = () => { if (!unsavedSettings() || window.confirm("Discard unsaved settings changes?")) logout(); };
   $("key").oninput = () => {
     $("key").removeAttribute("aria-invalid");
     $("problem").classList.remove("error");

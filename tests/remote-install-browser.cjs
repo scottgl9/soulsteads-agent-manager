@@ -33,6 +33,7 @@ let stage = 'browser startup';
     await page.getByLabel('Inventory items per page', {exact:true}).fill('48');
     await page.getByRole('button',{name:'Review changes',exact:true}).click();
     await page.getByRole('button',{name:'Cancel',exact:true}).click();
+    page.once('dialog', dialog => dialog.accept());
     await page.getByRole('button',{name:'Inspect',exact:true}).click();
     assert.equal(await page.getByLabel('Inventory items per page', {exact:true}).inputValue(), '36');
     await page.getByLabel('Inventory items per page', {exact:true}).fill('24');
