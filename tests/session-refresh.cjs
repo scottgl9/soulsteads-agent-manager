@@ -334,6 +334,73 @@ async function desktop(mode) {
   } finally { await context?.close(); await stop(child); }
 }
 
+async function desktopTimeouts(browser) {
+  const folder = fixture("desktop-timeouts");
+  const { child, url } = await serve(folder);
+  const context = await browser.newContext({userAgent: "Mozilla/5.0 AppleWebKit/605.1.15 SoulsteadsDesktop/manager"});
+  const page = await context.newPage();
+  page.setDefaultTimeout(9000);
+  const hang = async (pattern, predicate = () => true, forward = false) => {
+    let started, release;
+    const began = new Promise(resolve => { started = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    const handler = async route => {
+      if (!predicate(route.request())) return route.continue();
+      if (forward) assert((await route.fetch()).ok());
+      started(); await held;
+      await route.abort().catch(() => {});
+    };
+    await page.route(pattern, handler);
+    return { began, async end() { release(); await page.unroute(pattern, handler); } };
+  };
+  try {
+    const setup = await fetch(url + "/api/owner/setup", {
+      method:"POST", headers:{...auth(key), Origin:url, "Content-Type":"application/json"},
+      body:JSON.stringify({username:"owner", password}),
+    });
+    assert.equal(setup.status, 200);
+    let pending = await hang("**/api/owner");
+    await page.goto(url); await pending.began;
+    await button(page, "Try again").waitFor();
+    await page.getByText("Check the Manager service and try again.", {exact:true}).waitFor();
+    await pending.end();
+    await button(page, "Try again").click();
+    await button(page, "Sign in").waitFor();
+    pending = await hang("**/api/owner/login");
+    await signIn(page, "account", password); await pending.began;
+    await page.getByText("Signing in…", {exact:true}).waitFor();
+    await page.getByText("Could not confirm sign-in. Check the Manager service, then try again.", {exact:true}).waitFor();
+    await pending.end();
+    await page.route("**/api/owner/login", route => route.fulfill({status:503}), {times:1});
+    const unavailable = page.waitForResponse(response => response.url().endsWith("/api/owner/login") && response.status() === 503);
+    await signIn(page, "account", password); await unavailable;
+    await page.getByText("Could not confirm sign-in. Check the Manager service, then try again.", {exact:true}).waitFor();
+    await signIn(page, "account", password); await inventory(page);
+    await button(page, "Vault").click();
+    await page.getByLabel("Vault passphrase").fill("fixture vault " + randomBytes(18).toString("hex"));
+    await button(page, "Create vault").click();
+    await page.getByText("Vault created and unlocked.", {exact:true}).waitFor();
+    // The lock may finish on the host even though its reply is lost. The
+    // retry must accept the already-locked lease and still revoke the owner.
+    pending = await hang("**/api/vault", request => request.method() === "POST" && request.postDataJSON()?.op === "lock", true);
+    await button(page, "Sign out").click(); await pending.began;
+    await page.locator('#signout-problem').getByText("Signing out…", {exact:true}).waitFor();
+    await button(page, "Retry sign-out").waitFor();
+    assert(await page.locator("#shell").isVisible());
+    await pending.end();
+    pending = await hang("**/api/owner/logout");
+    await button(page, "Retry sign-out").click(); await pending.began;
+    await page.locator('#signout-problem').getByText("Signing out…", {exact:true}).waitFor();
+    await button(page, "Retry sign-out").waitFor();
+    assert(await page.locator("#shell").isVisible());
+    await pending.end();
+    await button(page, "Retry sign-out").click();
+    await button(page, "Sign in").waitFor();
+    assert.equal((await context.cookies()).length, 0);
+    console.log("PASS desktop timeouts: status, sign-in, Vault lock and sign-out recover without losing the binding");
+  } finally { await context.close(); await stop(child); }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: true });
   try {
@@ -344,6 +411,7 @@ async function main() {
     if (!selection || selection === "desktop") {
       await desktop("account");
       await desktop("legacy");
+      await desktopTimeouts(browser);
     }
   } finally { await browser.close(); }
 }

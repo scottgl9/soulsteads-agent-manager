@@ -6,6 +6,12 @@
   const desktop = location.protocol === "http:" && location.hostname === "127.0.0.1"
     && Number(location.port) >= 1024 && navigator.userAgent.endsWith(" SoulsteadsDesktop/manager");
   const credentials = desktop ? "same-origin" : "omit";
+  async function desktopDeadline(operation) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    try { return await operation(controller.signal); }
+    finally { clearTimeout(timer); }
+  }
   const desktopBinding = value => typeof value === "string" && /^desktop\.[a-f0-9]{64}$/.test(value);
   function authHeaders(token) {
     const scheme = desktop && desktopBinding(token) ? "DesktopSession" : "Bearer";
@@ -538,16 +544,23 @@
     if (vaultSession && performance.now() >= vaultDeadline) setVaultSession("");
     return vaultSession;
   }
-  function lockVaultSession(bearer, token) {
+  function lockVaultSession(bearer, token, required = false) {
     if (!bearer || !token) return;
-    return fetch("/api/vault", {
+    const request = signal => fetch("/api/vault", {
       method: "POST", cache: "no-store", redirect: "error", credentials, keepalive: true,
+      ...(signal ? { signal } : {}),
       headers: {
         ...authHeaders(bearer), "Content-Type": "application/json",
         "X-Manager-Vault-Session": token,
       },
       body: '{"op":"lock"}',
-    }).catch(() => {});
+    });
+    if (required) return desktopDeadline(request).then(response => {
+      // A missing or expired Vault lease is already locked. Other failures
+      // leave its outcome unknown, so keep the owner binding for a retry.
+      if (!response.ok && response.status !== 423) throw new Error(String(response.status));
+    });
+    return request().catch(() => {});
   }
   const providerFleetMutations = new Set(["approve_provider_refresh", "revoke_provider_import"]);
   const providerFleetOperations = new Set([
@@ -3608,11 +3621,15 @@
     // request can otherwise leave a live cookie behind for the next launch.
     const current = session;
     const binding = key;
-    $("signout-problem").hidden = true;
+    const signoutStatus = $("signout-problem").querySelector('[role="alert"]');
+    expand("menu", false);
+    $("signout-problem").hidden = false;
+    $("retry-signout").hidden = true;
+    signoutStatus.textContent = "Signing out…";
     $("logout").disabled = true;
     $("logout").textContent = "Signing out…";
     try {
-      await lockVaultSession(binding, activeVaultSession());
+      await lockVaultSession(binding, activeVaultSession(), true);
       if (current !== session) return;
       setVaultSession("");
       await ownerRequest("logout", {}, binding);
@@ -3621,6 +3638,8 @@
         if (current === session) {
           expand("menu", false);
           $("signout-problem").hidden = false;
+          signoutStatus.textContent = "Could not confirm sign-out. Check the Manager service and try again.";
+          $("retry-signout").hidden = false;
           $("retry-signout").focus();
           if (tab === "Vault") vault?.refresh();
         }
@@ -3640,17 +3659,22 @@
   };
   let authMode = "loading";
   const ownerRequest = async (path, body, bearer = "") => {
-    const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
+    const request = async signal => {
+      const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
       method: body ? "POST" : "GET", cache: "no-store", redirect: "error",
       credentials, keepalive: path === "logout",
+      ...(signal ? { signal } : {}),
       headers: {
         ...(body ? { "Content-Type": "application/json" } : {}),
         ...authHeaders(bearer),
       },
       body: body ? JSON.stringify(body) : undefined,
-    });
-    if (!response.ok) throw new Error(String(response.status));
-    return response.status === 204 ? null : response.json();
+      });
+      if (!response.ok) throw new Error(String(response.status));
+      return response.status === 204 ? null : response.json();
+    };
+    return desktop && ["", "logout", "login", "legacy-login"].includes(path)
+      ? desktopDeadline(request) : request();
   };
   function showAuth(mode) {
     authMode = mode;
@@ -3736,6 +3760,8 @@
   const restored = savedSession();
   async function checkSignIn() {
     $("signin-retry").disabled = true;
+    $("signin-retry").textContent = "Checking…";
+    $("problem").textContent = "Checking sign-in…";
     try {
       const result = await ownerRequest("", null, restored);
       showAuth(result.mode);
@@ -3750,7 +3776,7 @@
       $("problem").textContent = "Check the Manager service and try again.";
       $("signin-retry").disabled = false;
       $("signin-retry").focus();
-    }
+    } finally { $("signin-retry").textContent = "Try again"; }
   }
   let authReady = checkSignIn();
   $("signin-retry").onclick = () => { authReady = checkSignIn(); };
@@ -3790,6 +3816,7 @@
     $("key").value = "";
     $("owner-password").value = "";
     lock(true);
+    if (desktop && !setup) $("problem").textContent = "Signing in…";
     let token;
     try {
       const result = legacy
@@ -3818,6 +3845,8 @@
         ? "Please wait a moment and try again."
         : error.message === "409"
           ? "Sign in with your username and password."
+          : desktop && !setup && error.message !== "401"
+            ? "Could not confirm sign-in. Check the Manager service, then try again."
           : setup
             ? authMode === "enrollment"
               ? "Account setup did not complete. Check the one-time enrollment code or issue a new one on the host. Use a valid username and a password of at least 15 characters."
