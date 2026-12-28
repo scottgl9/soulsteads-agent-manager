@@ -4,7 +4,7 @@ use clap::Subcommand;
 use std::{
     env,
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
@@ -32,21 +32,38 @@ pub(crate) enum Action {
     },
 }
 
+// Only an in-place upgrade at the original v0.2.0 path selects that
+// service. A package or shared CLI always targets the shared installation.
+fn service_paths(home: &Path, cli: &Path) -> (PathBuf, PathBuf) {
+    let legacy = home.join(".soulsteads-agent-manager");
+    let executable = legacy.join("bin/soulsteads-agent-manager");
+    if cli == executable {
+        return (legacy, executable);
+    }
+    (
+        home.join(".soulsteads/manager"),
+        home.join(".soulsteads/bin/soulsteads-agent-manager"),
+    )
+}
+
 pub(crate) fn run(action: Action) -> Result<()> {
+    let home = PathBuf::from(env::var_os("HOME").context("HOME is required")?);
+    if !home.is_absolute() {
+        bail!("HOME must be absolute");
+    }
+    let cli = env::current_exe()?.canonicalize()?;
+    let (existing, executable) = service_paths(&home, &cli);
     if let Action::Install {
         port,
         require_setup_code,
     } = action
     {
-        let executable = env::current_exe()?.canonicalize()?;
-        let home = PathBuf::from(env::var_os("HOME").context("HOME is required")?);
-        let existing = home.join(".soulsteads/manager");
         let mut command = Command::new("/bin/bash");
         command
             .arg("-s")
             .arg("--")
             .arg("--binary")
-            .arg(executable)
+            .arg(cli)
             .arg("--port")
             .arg(port.to_string());
         if existing.exists() || existing.is_symlink() {
@@ -82,10 +99,6 @@ pub(crate) fn run(action: Action) -> Result<()> {
         }
         Action::Install { .. } => unreachable!(),
     };
-    let home = PathBuf::from(env::var_os("HOME").context("HOME is required")?);
-    if !home.is_absolute() {
-        bail!("HOME must be absolute");
-    }
     let path = if cfg!(target_os = "macos") {
         home.join("Library/LaunchAgents/com.soulsteads.agent-manager.plist")
     } else {
@@ -94,7 +107,6 @@ pub(crate) fn run(action: Action) -> Result<()> {
             .unwrap_or_else(|| home.join(".config"))
             .join("systemd/user/soulsteads-agent-manager.service")
     };
-    let executable = home.join(".soulsteads/bin/soulsteads-agent-manager");
     let output = crate::user_service::control(
         "soulsteads-agent-manager.service",
         Some("com.soulsteads.agent-manager"),
@@ -105,4 +117,30 @@ pub(crate) fn run(action: Action) -> Result<()> {
     )?;
     println!("{output}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_in_place_upgrade_controls_the_legacy_service() {
+        let home = Path::new("/home/example");
+        let legacy = home.join(".soulsteads-agent-manager/bin/soulsteads-agent-manager");
+        let shared = home.join(".soulsteads/bin/soulsteads-agent-manager");
+        assert_eq!(
+            service_paths(home, &legacy),
+            (home.join(".soulsteads-agent-manager"), legacy)
+        );
+        for cli in [
+            shared.clone(),
+            PathBuf::from("/usr/bin/soulsteads-agent-manager"),
+            home.join(".soulsteads-agent-manager/bin/other"),
+        ] {
+            assert_eq!(
+                service_paths(home, &cli),
+                (home.join(".soulsteads/manager"), shared.clone())
+            );
+        }
+    }
 }

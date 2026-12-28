@@ -748,6 +748,49 @@ def test_downloaded_prepared_release():
         print('PASS: saved installer prepares and starts the published console without a service manager')
 
 
+def test_upgraded_service(platform):
+    """An in-place v0.2.0 upgrade must reattach its own private state."""
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        env = install_environment(home, platform)
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0))
+            port = sock.getsockname()[1]
+        # Keep a second valid installation at the shared location. Selecting
+        # the wrong service would still start a healthy console on this port.
+        args = ['/bin/bash', ROOT / 'install.sh', '--prepare', '--binary', BINARY, '--port', str(port)]
+        subprocess.run(args, cwd=home, env=env, check=True, capture_output=True, timeout=30)
+        shared = home / '.soulsteads/manager'
+        before = {p.name: p.read_bytes() for p in shared.iterdir() if p.is_file()}
+        state = home / f'.{NAME}'
+        state.mkdir(mode=0o700)
+        (state / 'bin').mkdir(mode=0o700)
+        installed = state / 'bin' / NAME
+        installed.write_bytes(BINARY.read_bytes())
+        installed.chmod(0o700)
+        (state / 'key').write_text('a' * 64 + '\n')
+        (state / 'key').chmod(0o600)
+        (state / 'node.toml').write_bytes((shared / 'node.toml').read_bytes())
+        (state / 'fleet.toml').write_text(f'[[machine]]\nid = "local"\nlocal = "{state}/node.toml"\n')
+        try:
+            result = subprocess.run([installed, 'service', 'install', '--port', str(port)],
+                                    cwd=home, env=env, capture_output=True, text=True, timeout=30)
+            assert result.returncode == 0, result.stderr
+            if platform == 'Linux':
+                unit = home / '.config/systemd/user' / f'{NAME}.service'
+                command = shlex.split(next(x[10:] for x in unit.read_text().splitlines() if x.startswith('ExecStart=')))
+            else:
+                plist = home / 'Library/LaunchAgents/com.soulsteads.agent-manager.plist'
+                command = plistlib.loads(plist.read_bytes())['ProgramArguments']
+            assert command == [str(installed), 'serve', str(state), '--port', str(port)], command
+            assert (state / 'key').read_text() == 'a' * 64 + '\n'
+            assert before == {p.name: p.read_bytes() for p in shared.iterdir() if p.is_file()}
+            print(f'PASS: {platform} upgraded service reuses v0.2.0 paths with shared state present')
+        finally:
+            if (home / 'pid').exists():
+                os.kill(int((home / 'pid').read_text()), signal.SIGTERM)
+
+
 def test_reattach_existing():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
@@ -787,6 +830,7 @@ if __name__ == '__main__':
     test_relative_checkout_ignores_cdpath()
     for os_name in ('Linux', 'Darwin'):
         test_install(os_name)
+        test_upgraded_service(os_name)
         for phase in ('initial', 'final'):
             for probe in ('/', '/api/fleet', 'pid'):
                 test_startup_probe_failure(os_name, f'{phase}:{probe}')

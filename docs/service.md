@@ -88,7 +88,7 @@ To recreate a removed user service while keeping an existing private Manager dir
 
 Install the Linux desktop client separately, then run `soulsteads-agent-manager app`. The CLI looks for the desktop executable beside itself and in `~/.soulsteads/bin`. It resolves the port from `--port PORT`, then `~/.soulsteads/manager/desktop.port`, then the local Manager configuration. It automatically opens a pending private launcher when it matches that port. Use `--open-setup /absolute/path/open-setup.html` to select a launcher explicitly.
 
-Manage the installed user service with `soulsteads-agent-manager service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, and `disable`. `service uninstall --yes` removes the user service definition and keeps Manager configuration and data.
+On a build with `service` commands, manage the installed user service with `soulsteads-agent-manager service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, and `disable`. `service uninstall --yes` removes the user service definition and keeps Manager configuration and data.
 
 ## First sign-in
 
@@ -254,3 +254,17 @@ unload a partially loaded job before restoring and bootstrapping the plist.
 The script is for a first install, not upgrades. It refuses existing state or a conflicting service. If setup fails after writing files, a job may already be running. Check service status and the port first. Stop and unload only your Manager job. Preserve the private state and service definition before making changes. Never discard the key, configuration or activity history to get past a setup error.
 
 For a binary upgrade, wait for pending actions, stop the service and preserve the old executable, private state and service definition. Replace the service copy with a compatible build at the same path with mode 0700, then resume the service. Verify sign-in and inventory status again. If you need to revert, stop it and restore the preserved compatible version and state before resuming.
+
+If you upgraded the service copy installed by the **v0.2.0 bundle**, run
+service commands through that copy to keep using the original state. For
+example, on a build with service controls, check the upgraded service with
+`~/.soulsteads-agent-manager/bin/soulsteads-agent-manager service status --json`.
+To restore a removed definition, use that same executable with
+`service install --port PORT` and the original port. The standalone installer
+can reattach it with `--reuse-state --binary "$HOME/.soulsteads-agent-manager/bin/soulsteads-agent-manager"`
+and the same port.
+
+The shared and package-managed CLIs target the shared installation. Both
+layouts use the same service name. With both directories present, a CLI
+targeting the other layout refuses to manage an existing definition.
+Reinstalling the definition does not migrate accounts or inventory.

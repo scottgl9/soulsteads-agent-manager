@@ -56,6 +56,12 @@ HELP
         fail 'Use an owned, physical HOME path with simple directory names.'
     suite=$HOME/.soulsteads
     state=$suite/manager
+    # An upgraded v0.2.0 service retains its original private state and bin.
+    # Never select it implicitly based on which directories happen to exist.
+    if [[ $reuse_state == 1 && $binary == "$HOME/.$name/bin/$name" ]]; then
+        suite=$HOME/.$name
+        state=$suite
+    fi
     bin=$suite/bin
     exe=$bin/$name
     # Shared paths can already exist when another Soulsteads tool is installed.
