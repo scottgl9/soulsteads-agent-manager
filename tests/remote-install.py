@@ -2,7 +2,7 @@
 """Disposable localhost OpenSSH forced-command integration; no host service or personal key.
 Set MANAGER_BIN, MESSAGING_ARCHIVE and optionally NODE_PATH/CHROMIUM for browser review.
 """
-import json, os, pathlib, pwd, secrets, shutil, socket, subprocess, tempfile, time
+import json, os, pathlib, pwd, secrets, shlex, shutil, socket, subprocess, tempfile, time
 
 manager = pathlib.Path(os.environ['MANAGER_BIN']).resolve(strict=True)
 archive = pathlib.Path(os.environ['MESSAGING_ARCHIVE']).resolve(strict=True)
@@ -89,8 +89,12 @@ LogLevel ERROR
     # Product settings use an independently granted file over the same restricted helper.
     router = write('router.yaml', '# retained\nbind: 127.0.0.1\nport: 8080\nroutes: []\naliases: {}\nrefresh_seconds: 60\nsecret: synthetic-secret\n')
     changes = write('changes.json', json.dumps([{'field':'refresh_seconds','value':{'kind':'integer','value':90}}]))
-    grant = "id='remote'\n[product_config.router]\n" + f"path='{router}'\ninspect=true\nedit=true\n"
-    policy.write_text(grant)
+    def enroll_router():
+        preview = run(manager, 'grant-product-settings', 'router', 'remote', policy, router, '--edit').stdout
+        assert 'No files changed' in preview and 'Route health poll interval' in preview
+        command = shlex.split(preview.splitlines()[-1]); assert command[0] == str(manager)
+        assert 'verified' in run(*command).stdout
+    enroll_router()
     def settings(*operation, check=True):
         return run(manager, 'product-settings', base, 'remote', 'router', *operation, check=check)
     observed = settings('inspect').stdout
@@ -164,7 +168,8 @@ LogLevel ERROR
         assert (board_root / 'soulsteads-agent-workboard-v0.5.0' / 'install-receipt.json').is_file()
         print('Pinned Workboard legacy SSH installation and receipt passed.')
     if os.environ.get('CHROMIUM') and os.environ.get('NODE_PATH'):
-        policy.write_text(policy_text(installed_web, True) + f"\n[product_config.router]\npath='{router}'\ninspect=true\nedit=true\n")
+        policy.write_text(policy_text(installed_web, True))
+        enroll_router()
         manager_port = port()
         console = subprocess.Popen([str(manager),'serve',str(base),'--port',str(manager_port)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         children.append(console)

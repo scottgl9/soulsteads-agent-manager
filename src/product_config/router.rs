@@ -31,6 +31,49 @@ pub(super) fn inspect(source: &str) -> Result<Snapshot> {
 pub(super) fn patch(source: &str, changes: &[Change]) -> Result<String> {
     let mut expected = parse(source)?;
     validate_changes(&snapshot(&expected)?, changes)?;
+    if let Ok(fields) = serde_json::from_str::<
+        std::collections::BTreeMap<String, &serde_json::value::RawValue>,
+    >(source)
+    {
+        let mut edits = Vec::new();
+        let mut additions = Vec::new();
+        for change in changes {
+            let FieldValue::Integer(value) = change.value else {
+                return Err(anyhow!("invalid Router setting value"));
+            };
+            if let Some(raw) = fields.get(&change.field) {
+                let start = raw.get().as_ptr() as usize - source.as_ptr() as usize;
+                edits.push((start..start + raw.get().len(), value.to_string()));
+            } else {
+                additions.push(format!(
+                    "{}: {}",
+                    serde_json::to_string(&change.field)?,
+                    value
+                ));
+            }
+            expected.insert(Yaml::String(change.field.clone()), Yaml::Integer(value));
+        }
+        if !additions.is_empty() {
+            let end = source
+                .rfind('}')
+                .ok_or_else(|| anyhow!("invalid Router JSON"))?;
+            let prefix = if fields.is_empty() { "" } else { "," };
+            edits.push((
+                end..end,
+                format!("{prefix}\n  {}\n", additions.join(",\n  ")),
+            ));
+        }
+        edits.sort_by_key(|(span, _)| std::cmp::Reverse(span.start));
+        let mut edited = source.to_owned();
+        for (span, value) in edits {
+            edited.replace_range(span, &value);
+        }
+        ensure!(
+            parse(&edited)? == expected,
+            "could not isolate the Router settings edit"
+        );
+        return Ok(edited);
+    }
     let mut edited = source.to_owned();
 
     for change in changes {
@@ -190,6 +233,29 @@ mod tests {
     use super::*;
 
     const POLICY: &str = "# operator notes\nbind: 127.0.0.1\nport: 8743\nrefresh_seconds: 120 # polling\nroutes: []\naliases: {}\ncredentials:\n  - token: private-value\n... # end\n";
+
+    #[test]
+    fn edits_router_setup_json_without_rewriting_other_values() -> Result<()> {
+        let change = |field: &str, value| Change {
+            field: field.into(),
+            value: FieldValue::Integer(value),
+        };
+        let source = "{\n  \"bind\": \"127.0.0.1\",\n  \"port\": 8743,\n  \"routes\": [],\n  \"aliases\": {},\n  \"credentials\": [{\"secret\": \"private-value\"}]\n}\n";
+        let first = patch(source, &[change("refresh_seconds", 90)])?;
+        assert!(first.contains("\"credentials\": [{\"secret\": \"private-value\"}]"));
+        assert_eq!(inspect(&first)?.fields[0].value, FieldValue::Integer(90));
+        let second = patch(
+            &first,
+            &[
+                change("refresh_seconds", 120),
+                change("affinity_lease_seconds", 500),
+            ],
+        )?;
+        assert_eq!(inspect(&second)?.fields[0].value, FieldValue::Integer(120));
+        assert!(second.contains("\"credentials\": [{\"secret\": \"private-value\"}]"));
+        serde_json::from_str::<serde_json::Value>(&second)?;
+        Ok(())
+    }
 
     #[test]
     fn modifies_only_settings_and_keeps_comments_credentials_and_end_marker() {

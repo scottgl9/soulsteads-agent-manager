@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Disposable Workboard + Manager loopback qualification; no user service or personal state."""
-import json, os, pathlib, re, secrets, select, shutil, socket, subprocess, tempfile, time, urllib.request
+import json, os, pathlib, re, secrets, select, shlex, shutil, socket, subprocess, tempfile, time, urllib.request
 
 manager = pathlib.Path(os.environ['MANAGER_BIN']).resolve(strict=True)
 workboard = pathlib.Path(os.environ['WORKBOARD_BIN']).resolve(strict=True)
@@ -63,7 +63,10 @@ try:
             stop(browser)
             raise RuntimeError('browser fixture did not reach ' + expected + ': ' + line + browser.stderr.read())
     browser_step('NO_GRANT')
-    with policy.open('a') as f: f.write('\n[product_config.workboard]\npath=' + json.dumps(str(settings)) + '\ninspect=true\nedit=true\n')
+    preview = run(manager, 'grant-product-settings', 'workboard', 'local', policy, settings, '--edit').stdout
+    assert 'No files changed' in preview and 'Loopback web port' in preview
+    command = shlex.split(preview.splitlines()[-1]); assert command[0] == str(manager)
+    assert 'verified' in run(*command).stdout
     result = json.loads(run(manager, 'product-settings', root, 'local', 'workboard', 'inspect').stdout)
     assert result['snapshot']['fields'][0]['value']['value'] == first
     changes = write('changes.json', json.dumps([{'field':'listen_port','value':{'kind':'integer','value':second}}]))

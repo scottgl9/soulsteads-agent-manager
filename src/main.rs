@@ -40,10 +40,10 @@ mod messaging_settings;
 mod manager_app;
 mod manager_service;
 mod messaging_artifact;
-mod messaging_grant;
 mod native_candidate;
 mod node;
 mod owner;
+mod product_grant;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/product_app.rs"]
 mod product_app;
@@ -117,6 +117,19 @@ enum Command {
     ActivationFixturePath,
     /// Preview or explicitly apply a narrow host-local Messaging settings grant.
     GrantMessagingSettings {
+        node: String,
+        policy: PathBuf,
+        settings: PathBuf,
+        /// Also permit reviewed changes; by default only inspection is granted.
+        #[arg(long)]
+        edit: bool,
+        /// Apply the exact review token printed by the preview.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
+    /// Preview or explicitly apply a host-local grant for a supported product.
+    GrantProductSettings {
+        product: product_settings::Product,
         node: String,
         policy: PathBuf,
         settings: PathBuf,
@@ -376,7 +389,33 @@ async fn main() -> Result<()> {
             edit,
             confirm,
         } => {
-            messaging_grant::run(&node, &policy, &settings, edit, confirm.as_deref())?;
+            product_grant::run(
+                product_settings::Product::Messaging,
+                true,
+                &node,
+                &policy,
+                &settings,
+                edit,
+                confirm.as_deref(),
+            )?;
+        }
+        Command::GrantProductSettings {
+            product,
+            node,
+            policy,
+            settings,
+            edit,
+            confirm,
+        } => {
+            product_grant::run(
+                product,
+                false,
+                &node,
+                &policy,
+                &settings,
+                edit,
+                confirm.as_deref(),
+            )?;
         }
         Command::ProductSettingsAudit { root } => {
             println!(

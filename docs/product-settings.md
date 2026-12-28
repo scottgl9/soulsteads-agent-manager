@@ -15,6 +15,18 @@ Use the host's actual path. Set `edit = true` only to permit reviewed edits. The
 
 In the console, choose the machine and product, inspect, edit values, review the proposed changes, and explicitly confirm. The five-minute review binds the exact settings, file identity, host policy and proposed changes. A change or replacement invalidates the review. On an unconfirmed outcome, inspect host state before another attempt. Manager does not restart services, automatically retry, or roll back changes. After changing a Workboard or Skillstore listener, restart that product using its own service controls and update the machine's observation port and any application binding separately in Settings. The inventory port probe reports TCP connectivity; it does not establish application health. Keep a host-owned recovery copy according to the product's own instructions. The owner-private audit records attempts and outcomes without setting values.
 
+## Prepare a product settings grant on the owning host
+
+If a product has not been enrolled, run the following on the machine that owns its node policy and settings file. Replace `PRODUCT` with a supported adapter such as `router`, `workboard`, or `skillstore`, and use the actual private files on that host:
+
+```sh
+soulsteads-agent-manager grant-product-settings PRODUCT MACHINE /absolute/private/node.toml /absolute/private/product-settings-file
+```
+
+The preview validates the selected product's existing settings, lists its supported field names and requested permissions, and changes no files. Inspection is the default; pass `--edit` only when the host owner permits reviewed settings changes. Review the machine, product and paths, then run the exact confirmation command printed by the preview. It is bound to the selected product, permissions and both file revisions; if either file changes, preview again. The command atomically adds only that product's settings grant and verifies the policy. It does not grant shell access, service control, installation authority, or access to credentials. Select the machine and product in **Product settings** and inspect again. Run both steps on the remote host for SSH machines; the browser does not select or send file paths.
+
+The command supports the same existing non-secret adapters as Product settings. Unsupported products and an existing grant are refused. If a product has no managed fields, use its native setup tools.
+
 ## Prepare a Messaging settings grant on the owning host
 
 If Messaging inspection is unavailable, check the machine connection and Vault approval. On the owning host, preview a grant using its Manager helper, node ID, private node policy and Workspace configuration file:
