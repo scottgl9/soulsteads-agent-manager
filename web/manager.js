@@ -2553,6 +2553,70 @@
     }
     if (session === ownerSession) update();
   }
+  function messagingActivationPanel(target) {
+    const details = el("details", null, "card");
+    const status = text("The host owner must separately grant activation for a direct Messaging user service. Supported releases: v0.6.0 and v0.7.0 on Linux x86-64.");
+    status.setAttribute("aria-live", "polite");
+    const controls = box("row"), base = `messaging-activation/${encodeURIComponent(target.id)}`;
+    const sessionEnded = error => {
+      if (error.message !== "401") return false;
+      logout(authMode === "account" ? "Your session ended. Sign in again." : "Access key not accepted.");
+      return true;
+    };
+    details.append(el("summary", "Activate or return to a Messaging version"), status, controls,
+      softwareExternal("Prepare the host activation grant", "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/managed-software.md#activate-a-staged-messaging-version-over-ssh"));
+    const inspect = btn("Check Messaging activation", async () => {
+      const ownerSession = session;
+      inspect.disabled = true;
+      controls.replaceChildren();
+      status.textContent = "Checking the selected binding and service…";
+      try {
+        const state = await api(base);
+        if (session !== ownerSession || !details.isConnected) return;
+        if (state.type !== "status" || !["v0.6.0", "v0.7.0"].includes(state.current)) throw Error("invalid status");
+        status.textContent = `${machineLabel(target)} · selected Messaging ${state.current} · service ${state.unit}: ${state.service_state}. The selected version describes the executable binding, not application health.`;
+        if (state.service_state !== "inactive") {
+          status.append(" Stop the enrolled service before reviewing a switch.");
+          return;
+        }
+        const next = state.current === "v0.6.0" ? "v0.7.0" : "v0.6.0";
+        controls.append(btn(`Review switch to ${next}`, async () => {
+          controls.replaceChildren();
+          inspect.disabled = true;
+          status.textContent = "Verifying both pinned versions and the stopped service…";
+          try {
+            const review = await api(base + "/preview", {target: next});
+            if (session !== ownerSession || !details.isConnected) return;
+            if (review.current !== state.current || review.target !== next || review.unit !== state.unit || review.service_state !== "inactive" || !/^[0-9a-f-]{36}$/.test(review.ticket || "")) throw Error("invalid review");
+            status.textContent = `Review ${machineLabel(target)}: change Messaging from ${review.current} to ${review.target}, then start ${review.unit}. The service is stopped. Both executable versions remain on the host. Application data is not restored, and application readiness will not be checked. This review expires in five minutes.`;
+            controls.append(btn(`Confirm ${review.target} on ${machineLabel(target)}`, async () => {
+              controls.replaceChildren();
+              inspect.disabled = true;
+              status.textContent = "Switching the reviewed binding and starting the service…";
+              try {
+                const result = await api(base + "/confirm", {ticket:review.ticket, target:review.target});
+                if (session !== ownerSession || !details.isConnected) return;
+                status.textContent = result.outcome === "activated"
+                  ? `Messaging ${review.target} is selected and ${review.unit} started with the reviewed executable. Check application readiness separately; product data was not restored.`
+                  : "Activation is unconfirmed. Do not repeat it automatically. Inspect the selected host's binding and service, then make a new review only after resolving the result.";
+              } catch (error) {
+                if (sessionEnded(error)) return;
+                if (session === ownerSession && details.isConnected) status.textContent = "Activation is unconfirmed. Do not repeat it automatically. Inspect the selected host's binding and service, then make a new review only after resolving the result.";
+              }
+            }, "primary"));
+          } catch (error) {
+            if (sessionEnded(error)) return;
+            if (session === ownerSession && details.isConnected) status.textContent = "Review unavailable. Check the host grant, both verified binaries, the direct service binding and its stopped state.";
+          } finally { if (session === ownerSession && details.isConnected) inspect.disabled = false; }
+        }, "inspect"));
+      } catch (error) {
+        if (sessionEnded(error)) return;
+        if (session === ownerSession && details.isConnected) status.textContent = "Activation status unavailable. Check the pinned SSH connection, Vault approval, host grant and service binding.";
+      } finally { if (session === ownerSession && details.isConnected) inspect.disabled = false; }
+    }, "inspect");
+    details.append(inspect);
+    return details;
+  }
   function renderSoftware(out, {group, host, kind, q}) {
     const machines = fleet.filter((m) => (!group || m.group === group) && (!host || m.id === host));
     const unknown = machines.filter((m) => !m.online);
@@ -2599,6 +2663,21 @@
       softwareAuditPanel = audit;
     }
     out.append(softwareAuditPanel);
+    const activationAudit = el("details", null, "card"), activationResults = el("div");
+    activationResults.setAttribute("aria-live", "polite");
+    activationAudit.append(el("summary", "Messaging activation audit"), text("Confirmation attempts are recorded before dispatch. An unconfirmed result requires inspection of the host binding and service."), activationResults);
+    activationAudit.ontoggle = async () => {
+      if (!activationAudit.open) return;
+      activationResults.replaceChildren(text("Loading audit…"));
+      try {
+        const entries = await api("messaging-activation-audit");
+        if (!activationAudit.open) return;
+        const list = el("ul");
+        for (const entry of entries.slice().reverse()) list.append(el("li", `${new Date(entry.time_unix * 1000).toLocaleString()} · ${entry.node} · ${entry.previous} → ${entry.target} · ${entry.unit} · ${entry.outcome} · ${entry.source}`));
+        activationResults.replaceChildren(entries.length ? list : text("No Messaging activation confirmations recorded."));
+      } catch { if (activationAudit.open) activationResults.replaceChildren(text("Could not load the private activation audit.")); }
+    };
+    out.append(activationAudit);
     if (!available.fleet)
       out.append(box("warning", text("Host inventory unavailable. Software links are still available.")));
     else if (unknown.length)
@@ -2867,6 +2946,7 @@
         }
         inspect.disabled = !supported || (remote && remoteSshInstalls.get(`${target?.id}/${entry.kind}`)?.outcome === "pending");
         card.append(inspect, status, controls, guidance);
+        if (entry.kind === "messaging" && remote && supported) card.append(messagingActivationPanel(target));
       }
       if (entry.kind === "skillstore") {
         const target = host ? machines.find((m) => m.id === host) : null;

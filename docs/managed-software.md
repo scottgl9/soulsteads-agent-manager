@@ -11,6 +11,7 @@ Start by choosing a task below. Package installation, configuration, service sta
 | Find a release or installer | Open the product’s official release or installation guide. Follow that product’s instructions on the selected machine. |
 | Manage an existing service | Inspect an exact enrollment. Start, stop, or restart existing Linux user services when the owner explicitly granted control. |
 | Install a staged native release | Review and confirm a pinned Linux archive on a local host. Workboard also supports an explicitly enrolled SSH host. Package only; configuration and service startup are separate. |
+| Switch an enrolled Messaging service | [Review and confirm](#activate-a-staged-messaging-version-over-ssh) the pinned Linux x86-64 v0.6.0 or v0.7.0 executable for one separately granted user service. |
 | Install Skillstore | Open the managed native Linux installer. The host owner must approve and stage the exact supported artifact; Manager previews the install before confirming it. This is not a general installer for the stable Python package. |
 | Upgrade a managed native Skillstore installation | [Review both executable digests](operations.md#upgrade-a-managed-native-skillstore-installation) on the selected Linux machine, then confirm while the exact user service is stopped. Manager keeps a private copy of the previous executable and preserves the registry and unit. The service stays stopped. |
 | Upgrade any other product | Use the product’s own package tools and upgrade instructions. The catalog does not execute or automate the upgrade. |
@@ -118,9 +119,9 @@ built executable. Set `MESSAGING_ARCHIVE` and `MANAGER_BIN`, then run
 a browser.
 
 This is a local native install milestone for [#33](https://github.com/soulsteads/soulsteads-agent-manager/issues/33),
-not the complete managed setup. Native Workspace setup, configuration,
-independent runtime readiness checks, separately authorized user-service
-activation, and remote support remain follow-up work.
+not the complete managed setup. Native Workspace setup, configuration and
+independent runtime readiness checks remain separate from this local installer.
+The SSH switch described below uses a different, explicit host grant.
 
 The additional prerequisite and archive details are local display hints; enrolled SSH Workboard requests retain the existing strict node reply and independently reviewed receipt/recovery flow. The hints do not grant an install or certify runtime readiness.
 
@@ -505,7 +506,7 @@ soulsteads-agent-manager remote-install-audit "$state"
 
 Use the exact revision printed by the preview and save the displayed destination. The CLI cannot unlock or impersonate a Vault-backed SSH session; use the browser for those hosts. Confirmations are recorded before dispatch in the Manager's private, bounded remote installation audit, with a final outcome where available. Open **Software → Remote installation audit** or use the CLI command above. The verified host `install-receipt.json` records the exact artifact and installed binary. The audit does not record credentials. If the audit cannot be written or is full, new remote confirmations are refused; preserve and rotate it only as the state owner after pending operations finish.
 
-Installation creates a new versioned directory and receipt without replacing a prior installation or changing a running service. To roll back a later host-managed activation, the host owner reviews the previous service or launcher configuration and points it back to the known previous installation, then verifies that application independently. Do not delete or overwrite the reviewed destination while an outcome is uncertain. Removing an unused installation and changing service policy remain host-owner actions.
+Installation creates a new versioned directory and receipt without replacing a prior installation or changing a running service. [Messaging activation](#activate-a-staged-messaging-version-over-ssh) requires its own host grant. For other products, the host owner reviews the previous service or launcher configuration and follows the product's recovery instructions. Do not delete or overwrite the reviewed destination while an outcome is uncertain. Removing an unused installation and changing service policy remain host-owner actions.
 
 For a previous Messaging executable on Linux x86-64, the host owner can check
 the supported historical v0.6.0 or current v0.7.0 executable against a fixed
@@ -522,6 +523,97 @@ the existing installation and use the product's own verified recovery process.
 An executable's reported version alone does not establish its identity.
 
 The restricted OpenSSH acceptance fixture uses a disposable loopback server and the exact pinned Messaging v0.7.0 and Workboard v0.5.0 x86-64 archives. It verifies CLI and browser review, host staging, refusals, audit, receipt readback and a Vault-backed SSH binding without a user service. Other product artifacts, ARM64 and a cross-host network need their own environment-specific qualification. No automatic rollback or runtime health assertion is made by package installation.
+
+### Activate a staged Messaging version over SSH
+
+This separate adapter can switch between the pinned Messaging v0.6.0 and
+v0.7.0 executables on Linux x86-64. Staging a package does not grant this
+action. The host owner must independently authorize one private installation
+root and one exact systemd user service. Manager has no general remote shell.
+
+On the host, keep both pinned binaries in owner-only `0700` directories named
+`soulsteads-agent-messaging-v0.6.0` and `soulsteads-agent-messaging-v0.7.0`
+under one existing canonical owner-only `0700` root. The binaries must each
+be owner-only `0700` regular files named `soulsteads-messaging`. Use
+`verify-messaging-candidate` above to check each version; a previous binary
+without a supported pin cannot be enrolled by its self-reported version.
+The root and its ancestors must be physical paths without spaces.
+
+The existing user service must be `Type=simple` and its loaded `ExecStart`
+must directly name `<root>/messaging-current`. The host owner creates that
+stable symlink to the currently selected version as a relative path, for
+example:
+
+```sh
+messaging_root=/absolute/private/installs
+ln -s soulsteads-agent-messaging-v0.6.0/soulsteads-messaging "$messaging_root/messaging-current"
+```
+
+The command refuses to replace an existing binding. The host owner reviews
+the service's other arguments and configuration, loads the service definition
+and stops the exact service before requesting a review. Manager does not
+create or edit that service. Prepare the separately reviewable policy entry on
+the host, replacing the example paths and unit with the actual values:
+
+```sh
+soulsteads-agent-manager messaging-activation-plan /absolute/private/installs messaging.service
+# Add the printed entry to a private copy of the remote node policy.
+soulsteads-agent-manager check-policy MACHINE /absolute/staged-node.toml
+```
+
+The entry's `activate = true` grants switching this product and starting that
+specific service. It does not grant installation, configuration editing,
+other units or arbitrary commands. Review and activate the revised host policy
+using the existing restricted-helper procedure. Both the console and helper
+must support this adapter. A Vault-backed connection also needs the approved,
+unlocked Vault session.
+
+In **Software**, select the SSH machine and open **Activate or return to a
+Messaging version**. Check the selected version and service state, review the
+other version, then confirm the displayed machine, prior version, target and
+unit. The review expires in five minutes. The helper rechecks both pinned
+binaries, the direct loaded service and stopped state before exchanging the
+binding and starting that service. It checks once that the active MainPID maps
+to the selected binary; this does not establish application readiness. Product
+data and schemas are not rolled back. Follow Messaging's own backup and restore
+instructions before switching if its data may have changed.
+
+For an existing SSH alias, the console-side CLI uses the same review and
+confirmation. Replace `REVISION` with the exact revision printed by preview:
+
+```sh
+soulsteads-agent-manager messaging-activation "$state" MACHINE status
+soulsteads-agent-manager messaging-activation "$state" MACHINE preview v0.7.0
+soulsteads-agent-manager messaging-activation "$state" MACHINE confirm v0.7.0 REVISION --confirm-release v0.7.0
+soulsteads-agent-manager messaging-activation-audit "$state"
+```
+
+To return to v0.6.0, stop the same service, review `v0.6.0` and confirm that
+version. A failed start or lost connection can leave the binding changed and
+the service stopped or running. The result is **unconfirmed**; never repeat it
+automatically. Reconnect using the pinned host, check **Messaging activation
+audit**, and inspect the host's binding and exact service before deciding on a
+new review. Status shows the selected binding and service state, not proof of
+the outcome of a particular attempt or application health. Confirmations are
+recorded before dispatch in Manager's private bounded audit and consumed once
+in a private host history. If either history cannot be written or is full,
+new confirmations are refused; the owner must preserve and manage it only
+after resolving pending attempts. Each exchange also retains a uniquely named
+private `.messaging-activation-*` symlink for owner inspection. Once pending
+attempts are resolved, the host owner may inspect and remove those links.
+
+`tests/messaging-activation.py` uses disposable loopback SSH accounts and the
+two pinned x86-64 binaries. Its explicit `activation-fixture` build selects a
+compile-time simulated service manager and starts disposable real Messaging
+processes. That fixture tests the protocol and recovery, not actual systemd
+integration. Set `MANAGER_BIN` to the debug binary under the selected
+`CARGO_TARGET_DIR`, `MESSAGING_OLD_ARCHIVE` and `MESSAGING_ARCHIVE` to the
+pinned v0.6.0 and v0.7.0 archives, and `TMPDIR` to a private directory. Set
+`CHROMIUM` and `NODE_PATH` to also run the mobile and desktop browser checks.
+The fixture rebuilds that debug binary with its test-only feature; rebuild
+without the feature before using it normally. The fixture refuses to run if
+the binary does not identify its own compile-time shim. Normal builds always
+use `/usr/bin/systemctl`.
 
 ### Recover an unconfirmed SSH installation
 

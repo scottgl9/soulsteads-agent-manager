@@ -444,6 +444,42 @@ impl Machine {
         Ok(reply.result)
     }
 
+    pub(crate) async fn messaging_activation(
+        &self,
+        paths: &ManagerPaths,
+        access: Access<'_>,
+        request: crate::node::messaging_activation::Operation,
+    ) -> Result<crate::node::messaging_activation::Outcome> {
+        use crate::node::messaging_activation::{Operation, Reply};
+        ensure!(
+            (self.ssh.is_some() || self.vault_ssh.is_some()) && self.local.is_none(),
+            "expected an enrolled SSH host"
+        );
+        let deadline = if matches!(request, Operation::Confirm { .. }) {
+            self.admit_effect(access)?;
+            Duration::from_secs(65)
+        } else {
+            Duration::from_secs(30)
+        };
+        let bytes = self
+            .exchange(
+                paths,
+                access,
+                Request::MessagingActivation {
+                    node: self.id.clone(),
+                    request: request.clone(),
+                },
+                deadline,
+            )
+            .await?;
+        let reply: Reply = serde_json::from_slice(&bytes)?;
+        ensure!(
+            reply.valid_for(&self.id, &request),
+            "wrong activation reply"
+        );
+        Ok(reply.result)
+    }
+
     pub(crate) async fn remote_install(
         &self,
         paths: &ManagerPaths,

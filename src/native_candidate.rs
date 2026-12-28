@@ -3,20 +3,22 @@
 //! A matching executable is only an artifact identity; it says nothing about
 //! service configuration, running processes, application state, or readiness.
 use anyhow::{Result, ensure};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
-    fs::OpenOptions,
-    io::Read,
+    fs::{File, OpenOptions},
+    io::{Read, Seek, SeekFrom},
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
-#[derive(Clone, Copy, clap::ValueEnum)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 pub(crate) enum MessagingVersion {
     #[value(name = "v0.6.0")]
+    #[serde(rename = "v0.6.0")]
     V060,
     #[value(name = "v0.7.0")]
+    #[serde(rename = "v0.7.0")]
     V070,
 }
 
@@ -32,6 +34,14 @@ pub(crate) struct VerifiedCandidate {
 }
 
 impl MessagingVersion {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn directory(self) -> &'static str {
+        match self {
+            Self::V060 => "soulsteads-agent-messaging-v0.6.0",
+            Self::V070 => "soulsteads-agent-messaging-v0.7.0",
+        }
+    }
+
     fn pin(self) -> VerifiedCandidate {
         let (release, binary_sha256, binary_bytes) = match self {
             // Extracted from the historical v0.6.0 x86-64 archive pinned in
@@ -75,17 +85,43 @@ pub(crate) fn verify_messaging(
 }
 
 fn verify(path: &Path, length: u64, expected: &str) -> Result<()> {
-    let file = OpenOptions::new()
+    let mut file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
+    let after = verify_file(&mut file, length, expected)?;
+    let path_after = std::fs::symlink_metadata(path)?;
+    ensure!(
+        path_after.is_file() && path_after.dev() == after.dev() && path_after.ino() == after.ino(),
+        "candidate path changed during verification"
+    );
+    Ok(())
+}
+
+/// Verify an already opened, no-follow descriptor. The caller must retain and
+/// recheck the containing directory and the name before using this for an effect.
+#[cfg(target_os = "linux")]
+pub(crate) fn verify_descriptor(
+    file: &mut File,
+    version: MessagingVersion,
+) -> Result<std::fs::Metadata> {
+    ensure!(
+        cfg!(all(target_os = "linux", target_arch = "x86_64")),
+        "candidate pin supports Linux x86-64 only"
+    );
+    let pin = version.pin();
+    verify_file(file, pin.binary_bytes, pin.binary_sha256)
+}
+
+fn verify_file(file: &mut File, length: u64, expected: &str) -> Result<std::fs::Metadata> {
     let before = file.metadata()?;
     ensure!(
         before.is_file() && before.len() == length,
         "candidate is not the expected regular file"
     );
     let mut hash = Sha256::new();
-    let mut reader = (&file).take(length + 1);
+    file.seek(SeekFrom::Start(0))?;
+    let mut reader = (&mut *file).take(length + 1);
     let mut buffer = [0; 65536];
     let mut total = 0u64;
     loop {
@@ -97,7 +133,6 @@ fn verify(path: &Path, length: u64, expected: &str) -> Result<()> {
         hash.update(&buffer[..count]);
     }
     let after = file.metadata()?;
-    let path_after = std::fs::symlink_metadata(path)?;
     ensure!(
         total == length
             && format!("{:x}", hash.finalize()) == expected
@@ -107,13 +142,10 @@ fn verify(path: &Path, length: u64, expected: &str) -> Result<()> {
             && before.mtime() == after.mtime()
             && before.mtime_nsec() == after.mtime_nsec()
             && before.ctime() == after.ctime()
-            && before.ctime_nsec() == after.ctime_nsec()
-            && path_after.is_file()
-            && path_after.dev() == after.dev()
-            && path_after.ino() == after.ino(),
+            && before.ctime_nsec() == after.ctime_nsec(),
         "candidate changed or does not match the reviewed release"
     );
-    Ok(())
+    Ok(after)
 }
 
 #[cfg(test)]

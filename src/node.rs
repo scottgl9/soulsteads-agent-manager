@@ -1,4 +1,5 @@
 mod http_health;
+pub(crate) mod messaging_activation;
 pub(crate) mod product_config;
 pub(crate) mod workboard_install;
 
@@ -35,6 +36,7 @@ struct Policy {
     skillstore_install: Option<InstallPolicy>,
     messaging_install_observation: Option<crate::messaging_artifact::ObservationPolicy>,
     workboard_ssh_install: Option<crate::messaging_artifact::ObservationPolicy>,
+    messaging_activation: Option<messaging_activation::Grant>,
     #[serde(default)]
     product_config:
         std::collections::HashMap<crate::product_settings::Product, product_config::Grant>,
@@ -141,6 +143,10 @@ pub enum Request {
         node: String,
         product: crate::messaging_artifact::NativeProduct,
         request: workboard_install::Operation,
+    },
+    MessagingActivation {
+        node: String,
+        request: messaging_activation::Operation,
     },
     HermesSkillstorePlugin {
         node: String,
@@ -277,8 +283,18 @@ fn monotonic_us() -> Option<u64> {
         .checked_mul(1_000_000)?
         .checked_add(u64::try_from(time.tv_nsec).ok()? / 1_000)
 }
+pub(crate) fn systemctl_program() -> &'static str {
+    #[cfg(feature = "activation-fixture")]
+    {
+        option_env!("MANAGER_ACTIVATION_FIXTURE_SYSTEMCTL").unwrap_or("/usr/bin/systemctl")
+    }
+    #[cfg(not(feature = "activation-fixture"))]
+    {
+        "/usr/bin/systemctl"
+    }
+}
 fn systemctl() -> Command {
-    let mut cmd = Command::new("/usr/bin/systemctl");
+    let mut cmd = Command::new(systemctl_program());
     cmd.args(["--user", "--no-pager", "--no-ask-password"])
         .kill_on_drop(true)
         .stdin(Stdio::null())
@@ -543,6 +559,7 @@ pub(crate) fn offline_admin_inventory_ids(text: &str, node: &str) -> Result<Hash
             && policy.skillstore_install.is_none()
             && policy.messaging_install_observation.is_none()
             && policy.workboard_ssh_install.is_none()
+            && policy.messaging_activation.is_none()
             && policy.product_config.is_empty()
             && policy.remote_install.is_empty()
             && policy.native_install.is_empty()
@@ -700,6 +717,9 @@ fn validate(policy: &Policy, node: &str) -> Result<()> {
     }
     if let Some(observation) = &policy.workboard_ssh_install {
         observation.validate()?;
+    }
+    if let Some(grant) = &policy.messaging_activation {
+        grant.validate()?;
     }
     for grant in policy.product_config.values() {
         grant.validate()?;
@@ -1024,6 +1044,7 @@ pub async fn dispatch(file: &Path, request: Request) -> Result<Reply> {
         | Request::SkillstoreBackup { .. }
         | Request::WorkboardInstall { .. }
         | Request::RemoteInstall { .. }
+        | Request::MessagingActivation { .. }
         | Request::ProductConfig { .. } => {
             anyhow::bail!("expected an inventory or service request")
         }
@@ -1049,6 +1070,7 @@ pub async fn dispatch(file: &Path, request: Request) -> Result<Reply> {
         | Request::SkillstoreBackup { .. }
         | Request::WorkboardInstall { .. }
         | Request::RemoteInstall { .. }
+        | Request::MessagingActivation { .. }
         | Request::ProductConfig { .. } => unreachable!(),
         Request::Act {
             id,

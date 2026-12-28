@@ -1,5 +1,6 @@
 // Internal system-policy prerequisite. No CLI or live service route may
 // consume it until all system-scope policy consumers have been qualified.
+mod activation_audit;
 #[cfg_attr(not(test), allow(dead_code))]
 mod admin_static;
 #[rustfmt::skip]
@@ -79,6 +80,10 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Identify the compile-time service shim in an explicitly enabled test build.
+    #[cfg(feature = "activation-fixture")]
+    #[command(hide = true)]
+    ActivationFixturePath,
     /// Inspect and review host-granted product settings.
     ProductSettings {
         root: PathBuf,
@@ -105,6 +110,17 @@ enum Command {
         version: native_candidate::MessagingVersion,
         binary: PathBuf,
     },
+    /// Review or activate a host-granted Messaging release over restricted SSH.
+    MessagingActivation {
+        root: PathBuf,
+        node: String,
+        #[command(subcommand)]
+        operation: MessagingActivationCommand,
+    },
+    /// Show recent Messaging activation audit records.
+    MessagingActivationAudit { root: PathBuf },
+    /// Print a reviewable host-side Messaging activation grant example.
+    MessagingActivationPlan { root: PathBuf, unit: String },
     /// Verify an official archive and stage it exclusively in a private host directory.
     StageNativeArtifact {
         product: messaging_artifact::NativeProduct,
@@ -263,6 +279,20 @@ enum ProductSettingsCommand {
     },
 }
 #[derive(Subcommand)]
+enum MessagingActivationCommand {
+    Status,
+    Preview {
+        target: native_candidate::MessagingVersion,
+    },
+    Confirm {
+        target: native_candidate::MessagingVersion,
+        revision: String,
+        #[arg(long)]
+        confirm_release: native_candidate::MessagingVersion,
+    },
+}
+
+#[derive(Subcommand)]
 enum RemoteInstallCommand {
     /// Read host grant and staged archive status without installation.
     Status,
@@ -280,6 +310,8 @@ enum RemoteInstallCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        #[cfg(feature = "activation-fixture")]
+        Command::ActivationFixturePath => println!("{}", node::systemctl_program()),
         Command::ProductSettingsAudit { root } => {
             println!(
                 "{}",
@@ -417,6 +449,108 @@ async fn main() -> Result<()> {
                     &binary, version
                 )?)?
             );
+        }
+        Command::MessagingActivationAudit { root } => {
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&activation_audit::read(&root.canonicalize()?)?)?
+            );
+        }
+        Command::MessagingActivationPlan { root, unit } => {
+            print!("{}", node::messaging_activation::plan(root, unit)?);
+        }
+        Command::MessagingActivation {
+            root,
+            node,
+            operation,
+        } => {
+            use node::messaging_activation::{Operation, Outcome};
+            let paths = paths::ManagerPaths::user(&root.canonicalize()?);
+            owner::private_root(paths.state())?;
+            let fleet = transport::Fleet::load(&paths)?;
+            let machine = fleet
+                .machine
+                .iter()
+                .find(|m| m.id == node)
+                .ok_or_else(|| anyhow::anyhow!("unknown machine"))?;
+            ensure!(
+                machine.vault_ssh.is_none(),
+                "Vault-backed SSH requires an unlocked browser session; use Software in the web console"
+            );
+            let vault = vault::Vault::configured(&paths)?;
+            let access = vault::Access::new(&vault, None);
+            let result = match operation {
+                MessagingActivationCommand::Status => {
+                    machine
+                        .messaging_activation(&paths, access, Operation::Status)
+                        .await?
+                }
+                MessagingActivationCommand::Preview { target } => {
+                    machine
+                        .messaging_activation(&paths, access, Operation::Preview { target })
+                        .await?
+                }
+                MessagingActivationCommand::Confirm {
+                    target,
+                    revision,
+                    confirm_release,
+                } => {
+                    ensure!(
+                        target == confirm_release,
+                        "confirmation must name the exact target release"
+                    );
+                    let review = machine
+                        .messaging_activation(&paths, access, Operation::Preview { target })
+                        .await?;
+                    let Outcome::Ready {
+                        current,
+                        unit,
+                        revision: reviewed,
+                        ..
+                    } = review
+                    else {
+                        anyhow::bail!("activation review unavailable")
+                    };
+                    ensure!(
+                        revision == reviewed,
+                        "activation review is stale; make a new review"
+                    );
+                    let attempt = uuid::Uuid::new_v4();
+                    activation_audit::record(
+                        paths.state(),
+                        attempt,
+                        &node,
+                        current,
+                        target,
+                        &unit,
+                        &revision,
+                        "cli",
+                        "requested",
+                    )?;
+                    let result = machine
+                        .messaging_activation(
+                            &paths,
+                            access,
+                            Operation::Confirm {
+                                target,
+                                revision: revision.clone(),
+                            },
+                        )
+                        .await;
+                    let outcome = if matches!(result, Ok(Outcome::Activated { .. })) {
+                        "activated"
+                    } else {
+                        "unconfirmed"
+                    };
+                    activation_audit::record(paths.state(), attempt, &node, current, target, &unit, &revision, "cli", outcome).map_err(|_| anyhow::anyhow!("audit completion failed; the switch may have occurred; inspect the enrolled host and service before another review"))?;
+                    ensure!(
+                        outcome == "activated",
+                        "activation is unconfirmed; reconnect and inspect the selected binding and service before another review"
+                    );
+                    result?
+                }
+            };
+            println!("{}", serde_json::to_string_pretty(&result)?);
         }
         Command::StageNativeArtifact {
             product,
@@ -751,6 +885,9 @@ async fn main() -> Result<()> {
                 } => serde_json::to_string(&node::workboard_install::run_remote(
                     &config, &node, product, request,
                 )?)?,
+                node::Request::MessagingActivation { node, request } => serde_json::to_string(
+                    &node::messaging_activation::run(&config, &node, request).await?,
+                )?,
                 node::Request::HermesSkillstorePlugin {
                     node,
                     profile,

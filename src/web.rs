@@ -51,6 +51,8 @@ struct Manager {
     discovery_readers: Semaphore,
     install_readers: Arc<Semaphore>,
     native_reviews: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, PendingNativeReview>>,
+    activation_reviews:
+        std::sync::Mutex<std::collections::HashMap<uuid::Uuid, PendingActivationReview>>,
     product_reviews:
         std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_config::Pending>>,
     storage_reviews:
@@ -88,6 +90,17 @@ struct PendingNativeReview {
     expires: std::time::Instant,
     product: NativeProduct,
     review: NativeReview,
+}
+
+struct PendingActivationReview {
+    owner_hash: String,
+    node: String,
+    current: crate::native_candidate::MessagingVersion,
+    target: crate::native_candidate::MessagingVersion,
+    unit: String,
+    revision: String,
+    vault_session: Option<uuid::Uuid>,
+    expires: std::time::Instant,
 }
 
 enum NativeReview {
@@ -166,6 +179,219 @@ async fn remote_native_operation(
             .remote_install(&app.paths, app.access(session), product, operation)
             .await
     }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivationPreview {
+    target: crate::native_candidate::MessagingVersion,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActivationConfirmation {
+    ticket: uuid::Uuid,
+    target: crate::native_candidate::MessagingVersion,
+}
+
+async fn messaging_activation_status(
+    State(app): State<App>,
+    Extension(session): Extension<VaultSession>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(node): axum::extract::Path<String>,
+) -> Result<Json<crate::node::messaging_activation::Outcome>, Code> {
+    native_owner(&app, &headers)?;
+    let NativeTarget::Ssh(machine) = native_target(&app, &node, NativeProduct::Messaging)? else {
+        return Err(Code::FORBIDDEN);
+    };
+    let _permit = app
+        .install_readers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    machine
+        .messaging_activation(
+            &app.paths,
+            app.access(session),
+            crate::node::messaging_activation::Operation::Status,
+        )
+        .await
+        .map(Json)
+        .map_err(node_error)
+}
+
+async fn messaging_activation_preview(
+    State(app): State<App>,
+    Extension(session): Extension<VaultSession>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(node): axum::extract::Path<String>,
+    Json(input): Json<ActivationPreview>,
+) -> Result<Json<Value>, Code> {
+    use crate::node::messaging_activation::{Operation, Outcome};
+    let token = native_owner(&app, &headers)?;
+    let NativeTarget::Ssh(machine) = native_target(&app, &node, NativeProduct::Messaging)? else {
+        return Err(Code::FORBIDDEN);
+    };
+    let vault_session = machine.vault_ssh.as_ref().and(session.0);
+    let _permit = app
+        .install_readers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let result = machine
+        .messaging_activation(
+            &app.paths,
+            app.access(session),
+            Operation::Preview {
+                target: input.target,
+            },
+        )
+        .await
+        .map_err(node_error)?;
+    let Outcome::Ready {
+        current,
+        target,
+        unit,
+        service_state,
+        revision,
+    } = result
+    else {
+        return Err(Code::BAD_GATEWAY);
+    };
+    native_owner(&app, &headers)?;
+    let owner_hash = native_owner_hash(&token);
+    let mut reviews = app.activation_reviews.lock().map_err(storage_error)?;
+    let now = std::time::Instant::now();
+    reviews.retain(|_, review| {
+        review.expires > now && (review.owner_hash != owner_hash || review.node != node)
+    });
+    if reviews.len() >= 32 {
+        return Err(Code::TOO_MANY_REQUESTS);
+    }
+    let ticket = uuid::Uuid::new_v4();
+    reviews.insert(
+        ticket,
+        PendingActivationReview {
+            owner_hash,
+            node,
+            current,
+            target,
+            unit: unit.clone(),
+            revision,
+            vault_session,
+            expires: now + std::time::Duration::from_secs(300),
+        },
+    );
+    Ok(Json(
+        json!({"ticket":ticket, "current":current, "target":target, "unit":unit, "service_state":service_state}),
+    ))
+}
+
+async fn messaging_activation_confirm(
+    State(app): State<App>,
+    Extension(session): Extension<VaultSession>,
+    headers: axum::http::HeaderMap,
+    axum::extract::Path(node): axum::extract::Path<String>,
+    Json(input): Json<ActivationConfirmation>,
+) -> Result<Json<Value>, Code> {
+    use crate::node::messaging_activation::{Operation, Outcome};
+    let token = native_owner(&app, &headers)?;
+    let NativeTarget::Ssh(machine) = native_target(&app, &node, NativeProduct::Messaging)? else {
+        return Err(Code::FORBIDDEN);
+    };
+    let vault_session = machine.vault_ssh.as_ref().and(session.0);
+    let permit = app
+        .install_readers
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+    let pending = {
+        let mut reviews = app.activation_reviews.lock().map_err(storage_error)?;
+        let now = std::time::Instant::now();
+        reviews.retain(|_, review| review.expires > now);
+        let expected = reviews.get(&input.ticket).ok_or(Code::CONFLICT)?;
+        if expected.node != node
+            || expected.target != input.target
+            || expected.owner_hash != native_owner_hash(&token)
+            || expected.vault_session != vault_session
+        {
+            return Err(Code::CONFLICT);
+        }
+        reviews.remove(&input.ticket).ok_or(Code::CONFLICT)?
+    };
+    native_owner(&app, &headers)?;
+    crate::activation_audit::record(
+        app.paths.state(),
+        input.ticket,
+        &node,
+        pending.current,
+        pending.target,
+        &pending.unit,
+        &pending.revision,
+        "browser",
+        "requested",
+    )
+    .map_err(storage_error)?;
+    let outcome = tokio::spawn(async move {
+        let _permit = permit;
+        let authorized = owner::setup(app.paths.state())
+            .is_ok_and(|mode| session_active(&app, &token, mode))
+            && std::time::Instant::now() < pending.expires;
+        let result = if authorized {
+            match native_target(&app, &node, NativeProduct::Messaging) {
+                Ok(NativeTarget::Ssh(machine)) => {
+                    machine
+                        .messaging_activation(
+                            &app.paths,
+                            app.access(session),
+                            Operation::Confirm {
+                                target: pending.target,
+                                revision: pending.revision.clone(),
+                            },
+                        )
+                        .await
+                }
+                _ => Err(anyhow::anyhow!("target unavailable")),
+            }
+        } else {
+            Err(anyhow::anyhow!("owner session ended"))
+        };
+        let outcome = if matches!(result, Ok(Outcome::Activated { .. })) {
+            "activated"
+        } else {
+            "unconfirmed"
+        };
+        if crate::activation_audit::record(
+            app.paths.state(),
+            input.ticket,
+            &node,
+            pending.current,
+            pending.target,
+            &pending.unit,
+            &pending.revision,
+            "browser",
+            outcome,
+        )
+        .is_err()
+        {
+            "unconfirmed"
+        } else {
+            outcome
+        }
+    })
+    .await
+    .map_err(storage_error)?;
+    Ok(Json(json!({"outcome":outcome})))
+}
+
+async fn messaging_activation_audit(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Vec<crate::activation_audit::Entry>>, Code> {
+    native_owner(&app, &headers)?;
+    crate::activation_audit::read(app.paths.state())
+        .map(Json)
+        .map_err(storage_error)
 }
 
 async fn messaging_install_preview(
@@ -956,6 +1182,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
             || path.starts_with("/api/skillstore-backup/")
             || path.starts_with("/api/messaging-install/")
             || path.starts_with("/api/native-install/")
+            || path.starts_with("/api/messaging-activation/")
             || path.starts_with("/api/product-config/")
             || path.starts_with("/api/containers/")
             || path.starts_with("/api/app-login/")
@@ -1531,6 +1758,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         discovery_readers: Semaphore::new(2),
         install_readers: Arc::new(Semaphore::new(2)),
         native_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
+        activation_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         product_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         storage_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         backup: skillstore_backup::BackupState::new(),
@@ -1758,6 +1986,22 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/settings/application", post(settings_application))
         .route("/api/settings/{name}", get(settings_get))
         .route("/api/remote-install-audit", get(remote_install_audit))
+        .route(
+            "/api/messaging-activation-audit",
+            get(messaging_activation_audit),
+        )
+        .route(
+            "/api/messaging-activation/{node}",
+            get(messaging_activation_status),
+        )
+        .route(
+            "/api/messaging-activation/{node}/preview",
+            post(messaging_activation_preview),
+        )
+        .route(
+            "/api/messaging-activation/{node}/confirm",
+            post(messaging_activation_confirm),
+        )
         .route(
             "/api/remote-node-plan",
             post(remote_node_plan).layer(DefaultBodyLimit::max(4096)),
