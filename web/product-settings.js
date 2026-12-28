@@ -19,8 +19,9 @@ window.ManagerProductSettings = {
       for (const option of product.options) option.disabled = own ? option.value !== "manager" : option.value === "manager";
       if (own) product.value = "manager"; else if (product.value === "manager") product.value = "messaging";
     }
-    node.onchange = () => { clear(); selectTargetProducts(); };
-    product.onchange = clear;
+    function selectionChanged() { clear(); status.textContent = "Selection changed. Inspect to load the selected settings."; }
+    node.onchange = () => { selectionChanged(); selectTargetProducts(); };
+    product.onchange = selectionChanged;
     const controls = new Map();
     function renderFields(snapshot, editable) {
       form.replaceChildren(); controls.clear();
@@ -95,7 +96,7 @@ window.ManagerProductSettings = {
     }
     const selectors = el("div"); selectors.className = "product-settings-selectors";
     selectors.append(label("Machine", node), label("Product", product), button("Inspect", async () => {
-      clear(); const selected = route(), current = generation; try { const result = await api(selected); if (current !== generation || selected !== route()) return; revision = result.revision; renderFields(result.snapshot, result.editable); mountStorage(selected, current, result.snapshot); status.textContent = "Current host settings loaded."; } catch (error) { if (current !== generation || selected !== route()) return; status.textContent = "Settings are unavailable. Check the machine connection and Vault session, then inspect again."; if (error.message === "503" && node.value !== "@manager") { const name = product.selectedOptions[0]?.textContent || product.value; const guide = el("a", `Prepare a ${name} settings grant on the owning host`); guide.href = "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/product-settings.md#prepare-a-product-settings-grant-on-the-owning-host"; guide.target = "_blank"; guide.rel = "noopener noreferrer"; status.append(` If the host grant is missing, preview and confirm a narrow ${name} settings grant on that host. `, guide); } }
+      clear(); status.textContent = "Inspecting the selected settings…"; const selected = route(), current = generation; try { const result = await api(selected); if (current !== generation || selected !== route()) return; revision = result.revision; renderFields(result.snapshot, result.editable); mountStorage(selected, current, result.snapshot); status.textContent = "Current host settings loaded."; } catch (error) { if (current !== generation || selected !== route()) return; status.textContent = "Settings are unavailable. Check the machine connection and Vault session, then inspect again."; if (error.message === "503" && node.value !== "@manager") { const name = product.selectedOptions[0]?.textContent || product.value; const guide = el("a", `Prepare a ${name} settings grant on the owning host`); guide.href = "https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/product-settings.md#prepare-a-product-settings-grant-on-the-owning-host"; guide.target = "_blank"; guide.rel = "noopener noreferrer"; status.append(` If the host grant is missing, preview and confirm a narrow ${name} settings grant on that host. `, guide); } }
     }));
     section.append(el("p", "Manager preferences are available directly. Other product settings need a grant from the host. Credentials and host paths are never edited here."), selectors, status, form, review, storage, auditButton, audit);
     out.append(section);
