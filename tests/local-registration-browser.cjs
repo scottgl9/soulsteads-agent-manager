@@ -2,7 +2,11 @@ const { chromium } = require('playwright');
 const fs = require('node:fs');
 const path = require('node:path');
 (async () => {
- const browser = await chromium.launch({headless:true, executablePath:process.env.CHROMIUM,args:['--no-sandbox']});
+ const browser = await chromium.launch({
+   headless: true,
+   executablePath: process.env.CHROMIUM,
+   chromiumSandbox: process.env.CHROMIUM_NO_SANDBOX !== '1',
+ });
  try {
   const page=await browser.newPage({viewport:{width:390,height:844}});
   await page.goto('file://' + process.argv[2] + '/open-setup.html');
