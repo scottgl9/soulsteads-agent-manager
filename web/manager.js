@@ -2602,7 +2602,7 @@
               } catch (error) {
                 if (sessionEnded(error)) return;
                 if (session === ownerSession && details.isConnected) status.textContent = "Activation is unconfirmed. Do not repeat it automatically. Inspect the selected host's binding and service, then make a new review only after resolving the result.";
-              }
+              } finally { if (session === ownerSession && details.isConnected) inspect.disabled = false; }
             }, "primary"));
           } catch (error) {
             if (sessionEnded(error)) return;

@@ -182,12 +182,15 @@ LogLevel ERROR
         browser_tmp=tempfile.mkdtemp(prefix='ma-',dir='/tmp')
         browser_env=dict(env,TMPDIR=browser_tmp,NODE_PATH=os.environ['NODE_PATH'],CHROMIUM=os.environ['CHROMIUM'],CHROMIUM_NO_SANDBOX=os.environ.get('CHROMIUM_NO_SANDBOX','0'))
         node=shutil.which('node') or '/home/linuxbrew/.linuxbrew/bin/node'
-        for index,(width,target) in enumerate(((390,'v0.6.0'),(1280,'v0.7.0'))):
-            browser=subprocess.run([node,str(pathlib.Path(__file__).with_suffix('.cjs')),origin,'yes' if index == 0 else 'no',str(width),target],input=key+'\n',text=True,capture_output=True,timeout=150,env=browser_env)
+        for index,(width,target,mode) in enumerate(((390,'v0.6.0','ok'),(1280,'v0.7.0','ok'),(390,'v0.6.0','fail'))):
+            if mode=='fail': write('fail-start','fail\n')
+            browser=subprocess.run([node,str(pathlib.Path(__file__).with_suffix('.cjs')),origin,'yes' if index == 0 else 'no',str(width),target,mode],input=key+'\n',text=True,capture_output=True,timeout=150,env=browser_env)
             if browser.returncode:
                 sys.stderr.write(browser.stderr[-800:])
                 raise RuntimeError('browser fixture failed')
-            print(browser.stdout.strip()); stop_service()
+            print(browser.stdout.strip())
+            if mode=='fail': (base/'fail-start').unlink()
+            else: stop_service()
 except Exception as error:
     print(f'Activation fixture failed during {stage} ({type(error).__name__}).',file=sys.stderr)
     sys.exit(1)

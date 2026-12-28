@@ -2,7 +2,7 @@
 // The Python fixture supplies a loopback host and a fixture-only service shim.
 const assert = require('node:assert/strict');
 const {chromium} = require('playwright');
-const [origin, setup, widthText, target] = process.argv.slice(2);
+const [origin, setup, widthText, target, mode] = process.argv.slice(2);
 let stage = 'browser startup';
 (async () => {
   const browser=await chromium.launch({executablePath:process.env.CHROMIUM,chromiumSandbox:process.env.CHROMIUM_NO_SANDBOX !== '1'});
@@ -60,14 +60,24 @@ let stage = 'browser startup';
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth),true);
     stage='confirm and audit';
     await card.getByRole('button',{name:new RegExp('^Confirm '+target.replaceAll('.','\\.')+' on ')}).click();
-    await card.getByText(new RegExp('Messaging '+target.replaceAll('.','\\.')+' is selected.*started')).waitFor();
+    if (mode === 'fail') {
+      await card.getByText(/Activation is unconfirmed/).waitFor();
+    } else {
+      await card.getByText(new RegExp('Messaging '+target.replaceAll('.','\\.')+' is selected.*started')).waitFor();
+    }
+    assert.equal(await button('Check Messaging activation',card).isDisabled(),false);
+    if (mode === 'fail') {
+      await button('Check Messaging activation',card).click();
+      await card.getByText(/selected Messaging v0\.6\.0.*inactive/).waitFor();
+      await button('Review switch to v0.7.0',card).waitFor();
+    }
     await page.reload(); await page.locator('#shell').waitFor({state:'visible'});
     const menu=button('Menu'); if(await menu.isVisible() && await menu.getAttribute('aria-expanded')==='false') await menu.click();
     await button('Software').click();
     await page.getByText('Messaging activation audit',{exact:true}).click();
     const audit=page.getByText('Messaging activation audit',{exact:true}).locator('..');
-    await audit.getByText(/activated · browser/).first().waitFor();
+    await audit.getByText(mode === 'fail' ? /unconfirmed · browser/ : /activated · browser/).first().waitFor();
     assert.deepEqual(errors,[]);
-    console.log(`Browser ${widthText}px: wrong confirmation refused; review, activation and durable audit passed.`);
+    console.log(`Browser ${widthText}px: wrong confirmation refused; ${mode === 'fail' ? 'unconfirmed recovery check' : 'review and activation'} and durable audit passed.`);
   } finally { await browser.close(); }
 })().catch(error=>{console.error(`Activation browser failed during ${stage} (${error.name||'Error'}).`);process.exit(1)});
