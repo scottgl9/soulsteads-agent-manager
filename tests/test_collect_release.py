@@ -65,6 +65,7 @@ class CollectorTests(unittest.TestCase):
             "rust-local-registration": ("crates/platform-auth/src/local_registration.rs", "local_registration.rs"),
             "rust-desktop-session": ("crates/platform-web-security/src/desktop_session.rs", "desktop_session.rs"),
             "rust-product-app": ("crates/platform-core/src/product_app.rs", "product_app.rs"),
+            "rust-user-layout": ("crates/platform-core/src/user_layout.rs", "user_layout.rs"),
             "rust-user-service": ("crates/platform-service/src/user_service.rs", "user_service.rs"),
             "rust-service-control": ("crates/platform-service/src/control.rs", "control.rs"),
             "rust-service-systemd": ("crates/platform-service/src/service_systemd.rs", "service_systemd.rs"),

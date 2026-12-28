@@ -7,7 +7,8 @@ os.umask(0o077)
 with tempfile.TemporaryDirectory(prefix='manager-app-') as d:
  home=Path(d).resolve();root=home/'.soulsteads/manager';root.mkdir(parents=True);bin=home/'bin';bin.mkdir()
  exe=bin/'soulsteads-agent-manager';shutil.copyfile(binary,exe);exe.chmod(0o700)
- desktop=bin/'soulsteads-manager-desktop';desktop.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');desktop.chmod(0o700)
+ user_bin=home/'.soulsteads/bin';user_bin.mkdir()
+ desktop=user_bin/'soulsteads-manager-desktop';desktop.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n');desktop.chmod(0o700)
  with socket.socket() as s:s.bind(('127.0.0.1',0));port=s.getsockname()[1]
  (root/'key').write_text(secrets.token_hex(32));(root/'owner-enrollment-required').touch()
  (root/'node.toml').write_text("id='local'\n[[resource]]\nid='console'\nkind='manager'\nport="+str(port)+"\n")
@@ -19,7 +20,9 @@ with tempfile.TemporaryDirectory(prefix='manager-app-') as d:
  other=port+1 if port<65535 else port-1
  result=run('--port',str(other));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
  assert run('--port',str(other),'--open-setup',str(root/'open-setup.html')).returncode!=0
- preference=home/'.config/soulsteads/desktop/manager.port';preference.parent.mkdir(parents=True);preference.write_text(str(other)+'\n')
+ legacy=home/'.config/soulsteads/desktop/manager.port';legacy.parent.mkdir(parents=True);legacy.write_text('invalid legacy preference\n')
+ assert run().stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')]
+ preference=root/'desktop.port';preference.write_text(str(other)+'\n')
  result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
  assert run('--open-setup',str(root/'open-setup.html')).returncode!=0
  preference.write_text(str(port));assert run().stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')]
