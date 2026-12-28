@@ -3507,6 +3507,7 @@
     Vault: "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
     Setup: "M9 4h6v3h4v13H5V7h4zM9 7h6M9 12h6M9 16h6",
     Settings: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
+    "Product settings": "M4 4h16v16H4zM8 8h8M8 12h8M8 16h5",
   };
   for (const [label, routes] of Object.entries(navSections)) {
     const group = box("nav-group", el("span", label, "nav-label"));

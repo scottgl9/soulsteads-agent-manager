@@ -8,6 +8,7 @@ window.ManagerProductSettings = {
     status.setAttribute("role", "status");
     const node = el("select"), product = el("select"), form = el("div"), review = el("div"), storage = el("div");
     form.className = "product-settings-form";
+    review.className = "product-settings-review"; storage.className = "product-settings-storage";
     let storageView = null;
     node.setAttribute("aria-label", "Settings machine"); product.setAttribute("aria-label", "Settings product");
     const label = (text, control) => { const l = el("label", text); l.append(control); return l; };
@@ -29,6 +30,7 @@ window.ManagerProductSettings = {
     function renderFields(snapshot, editable) {
       form.replaceChildren(); controls.clear();
       if (!snapshot.fields.length) { form.append(el("p", "This product has no managed fields. Use its native setup for other settings.")); return; }
+      form.append(el("h2", editable ? "Edit host settings" : "Host settings"));
       for (const field of snapshot.fields) {
         const c = field.constraint, value = field.value; let input;
         if (c.kind === "choice") {
@@ -36,20 +38,37 @@ window.ManagerProductSettings = {
         } else if (c.kind === "text-list") { input = el("textarea"); input.value = value.value.join("\n"); }
         else { input = el("input"); input.type = c.kind === "boolean" ? "checkbox" : c.kind === "integer" ? "number" : "text"; if (c.kind === "boolean") input.checked = value.value; else input.value = String(value.value); if (c.kind === "integer") { input.min = c.min; input.max = c.max; input.step = "1"; } }
         input.setAttribute("aria-label", field.label + (field.restart_required ? " (restart required)" : ""));
-        input.disabled = !editable; controls.set(field.id, {field, input, initial: controlValue(input)});
-        const row = el("p"), fieldLabel = label(field.label + (field.restart_required ? " (restart required) " : " "), input); if (c.kind === "boolean") fieldLabel.className = "product-boolean"; row.append(fieldLabel); form.append(row);
+        input.disabled = !editable;
+        const row = el("div"), fieldLabel = el("label"), caption = el("span", field.label + (field.restart_required ? " (restart required)" : ""));
+        row.className = "product-setting"; fieldLabel.className = c.kind === "boolean" ? "product-boolean" : "product-setting-label";
+        fieldLabel.append(caption, input); row.append(fieldLabel);
+        const help = c.kind === "integer" ? `Whole number from ${c.min} to ${c.max}.`
+          : c.kind === "text" ? `Use ${c.min_bytes} to ${c.max_bytes} UTF-8 bytes.`
+            : c.kind === "text-list" ? `One item per line; up to ${c.max_items} items, ${c.max_item_bytes} UTF-8 bytes each.` : "";
+        let hint = null;
+        if (help) { hint = el("p", help); hint.className = "product-setting-hint"; hint.id = `product-setting-hint-${controls.size}`; input.setAttribute("aria-describedby", hint.id); row.append(hint); }
+        const error = el("p"); error.className = "product-setting-error"; error.id = `product-setting-error-${controls.size}`; error.hidden = true; error.setAttribute("role", "alert"); row.append(error);
+        const clearError = () => {
+          const wasInvalid = input.hasAttribute("aria-invalid");
+          error.hidden = true; error.textContent = ""; input.removeAttribute("aria-invalid");
+          if (hint) { hint.hidden = false; input.setAttribute("aria-describedby", hint.id); } else input.removeAttribute("aria-describedby");
+          if (wasInvalid && !form.querySelector('[aria-invalid="true"]') && status.textContent === "Check the highlighted setting.") status.textContent = "Current host settings loaded.";
+        };
+        input.addEventListener("input", clearError); input.addEventListener("change", clearError);
+        controls.set(field.id, {field, input, hint, error, initial: controlValue(input)}); form.append(row);
       }
       if (!editable) { form.append(el("p", "This host grant permits inspection only.")); return; }
-      form.append(button("Review changes", async () => {
+      const reviewButton = button("Review changes", async () => {
         const selected = route(), current = generation;
         try {
           const changes = [];
-          for (const {field, input} of controls.values()) {
+          for (const {field, input, hint, error} of controls.values()) {
             const c = field.constraint; let value;
+            const invalid = message => { if (hint) hint.hidden = true; error.textContent = message; error.hidden = false; input.setAttribute("aria-describedby", error.id); input.setAttribute("aria-invalid", "true"); status.textContent = "Check the highlighted setting."; input.focus(); };
             if (c.kind === "boolean") value = input.checked;
-            else if (c.kind === "integer") { value = Number(input.value); if (!input.value || !Number.isSafeInteger(value) || value < c.min || value > c.max) throw Error("Check the integer range."); }
-            else if (c.kind === "text-list") { value = input.value === "" ? [] : input.value.split("\n"); if (value.length > c.max_items || value.some(x => new TextEncoder().encode(x).length > c.max_item_bytes)) throw Error("Check the list limits."); }
-            else { value = input.value; if (c.kind === "text") { const size = new TextEncoder().encode(value).length; if (size < c.min_bytes || size > c.max_bytes) throw Error("Check the text length."); } }
+            else if (c.kind === "integer") { value = Number(input.value); if (!input.value || !Number.isSafeInteger(value) || value < c.min || value > c.max) { invalid(`Enter a whole number from ${c.min} to ${c.max}.`); return; } }
+            else if (c.kind === "text-list") { value = input.value === "" ? [] : input.value.split("\n"); if (value.length > c.max_items || value.some(x => new TextEncoder().encode(x).length > c.max_item_bytes)) { invalid(`Use up to ${c.max_items} lines, each at most ${c.max_item_bytes} UTF-8 bytes.`); return; } }
+            else { value = input.value; if (c.kind === "text") { const size = new TextEncoder().encode(value).length; if (size < c.min_bytes || size > c.max_bytes) { invalid(`Use ${c.min_bytes} to ${c.max_bytes} UTF-8 bytes.`); return; } } }
             if (JSON.stringify(value) !== JSON.stringify(field.value.value)) changes.push({field: field.id, value: {kind: field.value.kind, value}});
           }
           if (!changes.length) throw Error("Choose at least one change.");
@@ -59,10 +78,13 @@ window.ManagerProductSettings = {
           ticket = result.ticket; ticketRoute = selected; form.inert = true; const heading = el("h3", "Review settings"); heading.tabIndex = -1; review.replaceChildren(heading);
           for (const change of changes) { const previous = controls.get(change.field).field; const after = result.snapshot.fields.find(f => f.id === change.field); review.append(el("p", `${previous.label}: ${JSON.stringify(previous.value.value)} → ${JSON.stringify(after.value.value)}${previous.restart_required ? " (restart required)" : ""}`)); }
           if (changes.some(change => change.field === "listen_port")) review.append(el("p", "After restarting the product, update its observation port and any application binding in Settings so Manager reconnects to the new listener."));
-          review.append(button("Confirm and apply", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { const result = await api(selected + "/apply", {ticket: saved}); if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied(); if (current !== generation || selected !== route()) return; status.textContent = result.outcome === "applied" ? (selected.includes("%40manager/manager") ? "Applied. Manager preferences take effect now. Inspect again to make another change." : "Applied. Restart the product if required, then inspect again.") : "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } catch { if (current !== generation || selected !== route()) return; status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } }), button("Cancel", async () => { const saved = ticket; ticket = null; form.inert = false; review.replaceChildren(); try { await api(selected + "/cancel", {ticket: saved}); if (current === generation && selected === route()) status.textContent = "Review canceled."; } catch { if (current === generation && selected === route()) status.textContent = "Review expired or could not be canceled."; } }));
-          status.textContent = "Review the proposed values before confirming. The review expires in five minutes."; heading.focus();
+          const actions = el("div"); actions.className = "product-review-actions";
+          actions.append(button("Confirm and apply", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { const result = await api(selected + "/apply", {ticket: saved}); if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied(); if (current !== generation || selected !== route()) return; status.textContent = result.outcome === "applied" ? (selected.includes("%40manager/manager") ? "Applied. Manager preferences take effect now. Inspect again to make another change." : "Applied. Restart the product if required, then inspect again.") : "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } catch { if (current !== generation || selected !== route()) return; status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } }), button("Cancel", async () => { const saved = ticket; ticket = null; form.inert = false; review.replaceChildren(); reviewButton.focus(); try { await api(selected + "/cancel", {ticket: saved}); if (current === generation && selected === route()) status.textContent = "Review canceled."; } catch { if (current === generation && selected === route()) status.textContent = "Review expired or could not be canceled."; } }));
+          actions.firstElementChild.className = "primary"; review.append(actions);
+          status.textContent = "Review the proposed values before confirming. The review expires in five minutes."; heading.focus({preventScroll:true}); review.scrollIntoView({block:"start", behavior:"instant"});
         } catch (error) { if (current !== generation || selected !== route()) return; form.inert = false; status.textContent = error.message || "Could not review settings. Inspect again."; }
-      }));
+      });
+      reviewButton.className = "primary"; form.append(reviewButton);
     }
     const audit = el("div");
     const auditButton = button("View settings audit", async () => {
