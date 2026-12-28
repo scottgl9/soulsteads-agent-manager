@@ -856,7 +856,7 @@ mod host {
         }
         #[test]
         fn consumed_review_cannot_be_replayed() -> Result<()> {
-            let dir = tempfile::tempdir()?;
+            let dir = crate::owner::private_test_directory()?;
             let root = Root::open(dir.path())?;
             let revision = "a".repeat(64);
             root.consume(&revision)?;

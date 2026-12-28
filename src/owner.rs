@@ -381,6 +381,14 @@ impl Sessions {
 }
 
 #[cfg(test)]
+pub(crate) fn private_test_directory() -> std::io::Result<tempfile::TempDir> {
+    use std::os::unix::fs::PermissionsExt;
+    tempfile::Builder::new()
+        .permissions(fs::Permissions::from_mode(0o700))
+        .tempdir()
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

@@ -143,7 +143,7 @@ mod tests {
     use super::*;
     #[test]
     fn requested_and_unconfirmed_attempts_are_durable() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = owner::private_test_directory()?;
         let attempt = Uuid::new_v4();
         let revision = "a".repeat(64);
         record(
@@ -191,7 +191,7 @@ mod tests {
 
     #[test]
     fn transient_lock_contention_is_retried() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = owner::private_test_directory()?;
         let held = OpenOptions::new()
             .read(true)
             .write(true)
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn persistent_lock_contention_refuses_the_append() -> Result<()> {
-        let root = tempfile::tempdir()?;
+        let root = owner::private_test_directory()?;
         let held = OpenOptions::new()
             .read(true)
             .write(true)
