@@ -62,6 +62,7 @@ ssh='unavailable'
     };
     const first = await owner(), second = await owner();
     const base = "messaging-install/local";
+    const remote = "messaging-install/remote";
     const review = async () => {
       const response = await request(base + "/preview", first, {});
       assert.equal(response.status, 200);
@@ -71,13 +72,16 @@ ssh='unavailable'
 
     assert.equal((await request(base + "/preview", undefined, {})).status, 401);
     assert.equal((await request(base + "/preview", key, {})).status, 401);
-    assert.equal((await request("messaging-install/remote/preview", first, {})).status, 403);
+    assert.equal((await request(remote + "/preview", key, {})).status, 401);
+    // Reviewed SSH installations require a reachable node. This fixture's SSH target is offline.
+    assert.equal((await request(remote + "/preview", first, {})).status, 503);
     assert.equal((await request(base + "/preview", first, { path: "/tmp" })).status, 422);
     write("local.toml", policy(false));
     assert.equal((await request(base + "/preview", first, {})).status, 409);
     write("local.toml", policy());
     let approved = await review();
     assert.equal((await confirm(second, approved.ticket)).status, 409);
+    assert.equal((await request(remote + "/confirm", first, { ticket: approved.ticket, release: "v0.7.0" })).status, 409);
     assert.equal((await request(base + "/cancel", first, { ticket: approved.ticket })).status, 200);
     assert.equal((await confirm(first, approved.ticket)).status, 409);
     approved = await review();
