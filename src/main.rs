@@ -4,6 +4,12 @@ mod activation_audit;
 #[cfg_attr(not(test), allow(dead_code))]
 mod admin_static;
 #[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/database.rs"]
+mod database;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/config_reviews.rs"]
+mod config_reviews;
+#[rustfmt::skip]
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/config_store.rs"]
 mod config_store;

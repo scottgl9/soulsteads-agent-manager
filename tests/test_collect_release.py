@@ -47,7 +47,7 @@ class CollectorTests(unittest.TestCase):
         vendor = ROOT / "vendor"
         manifest_path = vendor / "soulsteads-platform/components.json"
         manifest = json.loads(manifest_path.read_bytes())
-        self.assertEqual(manifest["source_commit"], "3bf702e7200d94a28a3cb7e5c9d8b16c093a64ee")
+        self.assertEqual(manifest["source_commit"], "46b6f52cf56e80fc1bd312604eeb3c8795de116d")
         self.assertEqual(manifest["repository"], "https://github.com/soulsteads/soulsteads-platform")
         self.assertEqual(manifest["schema_version"], 1)
         sources = {
@@ -58,6 +58,8 @@ class CollectorTests(unittest.TestCase):
             "rust-owner-input": ("crates/platform-auth/src/owner_input.rs", "owner_input.rs"),
             "rust-systemd-literal": ("crates/platform-service/src/systemd_literal.rs", "systemd_literal.rs"),
             "rust-config-store": ("crates/platform-config-store/src/config_store.rs", "config_store.rs"),
+            "rust-database": ("crates/platform-config-store/src/database.rs", "database.rs"),
+            "rust-config-reviews": ("crates/platform-config-store/src/config_reviews.rs", "config_reviews.rs"),
             "rust-config-postgres": ("crates/platform-config-store/src/config_postgres.rs", "config_postgres.rs"),
             "rust-config-sqlite": ("crates/platform-config-store/src/config_sqlite.rs", "config_sqlite.rs"),
             "rust-config-cli": ("crates/platform-config-store/src/config_cli.rs", "config_cli.rs"),

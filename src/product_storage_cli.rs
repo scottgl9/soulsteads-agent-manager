@@ -1,5 +1,5 @@
 use crate::{
-    config_cli::StorageArgs,
+    config_cli::{Decision, StorageArgs},
     config_store::Store,
     node::product_config::{Operation, Outcome},
     paths::ManagerPaths,
@@ -9,7 +9,6 @@ use crate::{
 };
 use anyhow::{Result, ensure};
 use sha2::{Digest, Sha256};
-use std::io::{self, IsTerminal, Write};
 
 async fn operation(
     paths: &ManagerPaths,
@@ -37,7 +36,6 @@ pub(crate) async fn run(
     product: Product,
     args: &StorageArgs,
 ) -> Result<()> {
-    let intent = args.request()?;
     let store = Store::new(
         paths.state(),
         product,
@@ -51,7 +49,8 @@ pub(crate) async fn run(
     else {
         anyhow::bail!("invalid settings response")
     };
-    let Some(intent) = intent else {
+    // Validate host access and discover the product before asking for a password.
+    let Some(intent) = args.request_for(product)? else {
         let status = store.status(&snapshot).await?;
         if args.json {
             emit(&status)?;
@@ -91,30 +90,12 @@ pub(crate) async fn run(
             &host_review
         ))?)
     );
-    if let Some(confirmation) = &args.confirmation {
-        ensure!(
-            confirmation == &bound,
-            "storage or host settings changed; inspect and review again"
-        );
-    } else {
-        let mut shown = plan.clone();
-        shown.confirmation = bound.clone();
-        if args.json {
-            emit(&shown)?;
-            return Ok(());
-        }
-        println!("{}", crate::config_cli::review_text(&shown));
-        if !io::stdin().is_terminal() || !io::stdout().is_terminal() {
-            return Ok(());
-        }
-        print!("Apply this reviewed change? Type yes to confirm: ");
-        io::stdout().flush()?;
-        let mut answer = String::new();
-        io::stdin().read_line(&mut answer)?;
-        if answer.trim() != "yes" {
-            println!("Review canceled.");
-            return Ok(());
-        }
+    let mut shown = plan.clone();
+    shown.confirmation.clone_from(&bound);
+    let context = format!("Product {product} · Machine {node}");
+    if let Decision::Report(report) = args.decision(&shown, &context)? {
+        println!("{report}");
+        return Ok(());
     }
     let attempt = uuid::Uuid::new_v4();
     let audit_node = if node == "@manager" {

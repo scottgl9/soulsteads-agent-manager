@@ -1,7 +1,7 @@
 # Pinned Soulsteads Platform source
 
-The fixed `platform/` Git submodule is the reviewed source of truth:
-[Soulsteads Platform at 8468697](https://github.com/soulsteads/soulsteads-platform/tree/84686979287b9cbf2cd3a4dafad3e63b7eda9750).
+The fixed `platform/` Git submodule pins
+[Soulsteads Platform at 46b6f52](https://github.com/soulsteads/soulsteads-platform/tree/46b6f52cf56e80fc1bd312604eeb3c8795de116d).
 Only the selected generated source snapshots are retained for reproducible
 builds and standalone source archives.
 
@@ -10,10 +10,13 @@ builds and standalone source archives.
 - `python-cargo-deps` supplies the linked Cargo dependency-graph traversal for the notice collector. Manager still owns target-filtered metadata, dependency license/provenance admission, and native package checks.
 - `rust-systemd-literal` supplies pure inert Skillstore unit ExecStart argument formatting. Manager retains all product-specific policy, permissions, path admission, lifecycle and receipt checks.
 
-The bundle manifest SHA-256 is `120b426065180bd398b91b6c3d6ebfdfaf0ad4411b58370aa689b7c1788b3126`.
+- `rust-database` provides the common driver interface. The SQLite and PostgreSQL adapters, storage editor, CLI prompts and one-use browser reviews are bundled for independent operation.
+- The typed product and Messaging adapters validate portable preferences. Manager owns host grants, authentication, remote transport and audit.
+
+The bundle manifest SHA-256 is `4e8faf4759f067a4c889f8d8fabc56a500c3dace59435154552e6c1193755d68`.
 The root LICENSE covers the same Apache-2.0 terms and the root NOTICE
 retains the exact Platform attribution. Each is distributed once.
-No new Cargo dependency, runtime fetch, or service authorization is introduced.
+The compiled Manager requires no running Platform service.
 
 ## Verify a fresh Git checkout
 
@@ -27,7 +30,7 @@ bash scripts/verify-platform.sh
 ```
 
 For an already initialized clean checkout, or when refreshing the reviewed
-pin, follow the [canonical component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/84686979287b9cbf2cd3a4dafad3e63b7eda9750/docs/component-distribution.md).
+pin, follow the [canonical component distribution guide](https://github.com/soulsteads/soulsteads-platform/blob/46b6f52cf56e80fc1bd312604eeb3c8795de116d/docs/component-distribution.md).
 Update the exact Gitlink, selected bundle, independent manifest pin, and
 companion checksums together. Keep product-specific native packaging,
 provenance, digest and publication gates in place.
