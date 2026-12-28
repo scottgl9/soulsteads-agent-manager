@@ -27,7 +27,34 @@ The Settings storage panel can keep an approved snapshot in a local private SQLi
 
 Storage and host file updates are separate operations. If a result is unconfirmed, inspect both the product settings and storage status before reviewing again. Neither action automatically retries or rolls back the other. SQLite and connection records live in the Manager's owner-private state directory; the Manager must be running to perform its own sync, while each product remains independently runnable.
 
-For a terminal, use `product-settings ROOT NODE PRODUCT storage status`, `storage sqlite`, `storage postgres --profile FILE --scope NAME`, or `storage sync`, `pull`, and `publish`. Mutations print a review; type `yes` at an interactive terminal, or repeat with `--confirm REVIEW` to apply in a script. Add `--json` for machine-readable output. The PostgreSQL profile is a private mode-0600 JSON file, or may be supplied on stdin with `--profile-stdin`; never put passwords in command arguments. The CLI review binds both the storage plan and the host file revision. Vault-backed SSH requires the unlocked browser console.
+In **Product settings**, choose a machine and product, select **Inspect**, then
+open **Settings storage**. Choose **Connect PostgreSQL** to join a shared
+scope or **Switch to SQLite** to keep settings locally. Check the destination
+and changes before confirming. Each storage review lasts two minutes, belongs
+to this session and works once on the selected machine and product. The
+database password stays with this Manager. Vault-backed SSH requires the
+unlocked browser console.
+
+To configure Messaging over restricted SSH, substitute your Manager state
+directory and enrolled machine name for `ROOT` and `NODE`.
+
+```sh
+soulsteads-agent-manager product-settings ROOT NODE messaging storage status
+soulsteads-agent-manager product-settings ROOT NODE messaging storage postgres
+soulsteads-agent-manager product-settings ROOT NODE messaging storage sync
+soulsteads-agent-manager product-settings ROOT NODE messaging storage sqlite
+```
+
+The terminal shows the database role, asks for connection details and hides
+the password. Check the machine, product, database and scope, then type
+`yes` to apply or press Enter to cancel. Use `pull` or `publish` to review
+a single direction when both copies changed the same field.
+
+For scripts, use `--preview` or `--json` for a receipt and repeat the command
+with `--confirm REVIEW`. The receipt binds the host revision and storage
+plan. A mode-0600 connection profile can be passed with
+`postgres --profile FILE --scope NAME` or supplied with `--profile-stdin`.
+Keep passwords out of command arguments.
 
 The optional `tests/workboard-live.py` fixture exercises an isolated Workboard listener end to end. Supply `MANAGER_BIN`, a current-source `WORKBOARD_BIN`, `NODE_PATH`, `CHROMIUM`, and a private `TMPDIR`; set `CHROMIUM_NO_SANDBOX=1` only when required by the test environment. The fixture uses temporary state and ports and never enables a user service. It verifies explicit enrollment, CLI and browser edits, the missing-grant message, a manual foreground restart, and TCP observation before and after updating the observation port.
 

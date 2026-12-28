@@ -35,10 +35,24 @@ let stage = 'browser startup';
     await page.getByText('The available settings have changed',{exact:true}).waitFor();
     assert.equal((await page.locator('body').innerText()).includes('synthetic-private-token'),false);
     assert.equal((await page.locator('body').innerText()).includes('VERY_PRIVATE_REFERENCE'),false);
+    stage = 'target-bound storage review';
+    const reviewResponse = page.waitForResponse(r => r.url().endsWith('/storage/preview'));
     await button('Review new local copy').click();
     await page.getByRole('heading',{name:'Replace the local settings copy',exact:true}).waitFor();
+    const review = await (await reviewResponse).json();
+    assert.deepEqual(Object.keys(review).sort(),['plan','ticket']);
+    assert.equal(Object.hasOwn(review.plan,'confirmation'),false);
+    const attempt = async (product,operation) => page.evaluate(async ({ticket,product,operation}) => {
+      const headers = {'Authorization':'Bearer '+sessionStorage.getItem('manager-session'),'Content-Type':'application/json'};
+      const response = await fetch('/api/product-config/remote/'+product+'/storage/'+operation,
+        {method:'POST',headers,body:JSON.stringify({ticket})});
+      return response.status;
+    }, {ticket:review.ticket,product,operation});
+    for (const action of ['apply','cancel']) assert.equal(await attempt('gateway',action),409);
     await button('Confirm changes').click();
     await page.getByText(/Settings saved.*using SQLite/).waitFor();
+    assert.equal(await attempt('messaging','apply'),409);
+    assert.equal(await attempt('messaging','cancel'),409);
     const input=page.getByLabel('dev · Message cooldown (seconds) (restart required)',{exact:true});
     await input.fill('17'); await button('Review changes').click();
     await page.getByText(/dev · Message cooldown \(seconds\): 9 → 17/).waitFor();

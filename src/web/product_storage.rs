@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    config_reviews::{LIFETIME, ReviewError},
     config_store::{Intent, Plan, Store},
     node::product_config::{Operation, Outcome},
     product_settings::{Product, Snapshot},
@@ -7,15 +8,22 @@ use crate::{
 use std::time::{Duration, Instant};
 
 pub(super) struct Pending {
-    owner: String,
     node: String,
     product: Product,
     vault: Option<uuid::Uuid>,
-    pub(super) expires: Instant,
+    expires: Instant,
     revision: String,
     intent: Intent,
     plan: Plan,
     host_review: Option<String>,
+}
+
+fn review_error(error: ReviewError) -> Code {
+    match error {
+        ReviewError::Busy => Code::TOO_MANY_REQUESTS,
+        ReviewError::Expired => Code::CONFLICT,
+        ReviewError::Unavailable => Code::SERVICE_UNAVAILABLE,
+    }
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -110,28 +118,32 @@ async fn preview(
         }
     };
     native_owner(&app, &headers)?;
-    let now = Instant::now();
-    let mut pending = app.storage_reviews.lock().map_err(storage_error)?;
-    pending.retain(|_, p| p.expires > now);
-    if pending.len() >= 16 {
-        return Err(Code::TOO_MANY_REQUESTS);
+    let owner = native_owner_hash(&token);
+    let public = plan.browser_review();
+    let ticket = app
+        .storage_reviews
+        .issue(
+            owner.clone(),
+            Pending {
+                node,
+                product,
+                vault,
+                expires: Instant::now() + LIFETIME,
+                revision,
+                intent,
+                plan,
+                host_review,
+            },
+        )
+        .map_err(review_error)?;
+    // Logout or Vault closure may race an expensive connection check.
+    if native_owner(&app, &headers).is_err()
+        || vault.is_some_and(|id| !app.vault.session_active(id))
+    {
+        let _ = app.storage_reviews.take(&owner, ticket);
+        return Err(Code::UNAUTHORIZED);
     }
-    let ticket = uuid::Uuid::new_v4();
-    pending.insert(
-        ticket,
-        Pending {
-            owner: native_owner_hash(&token),
-            node,
-            product,
-            vault,
-            expires: now + Duration::from_secs(300),
-            revision,
-            intent,
-            plan: plan.clone(),
-            host_review,
-        },
-    );
-    Ok(Json(json!({"plan":plan,"ticket":ticket})))
+    Ok(Json(json!({"plan":public,"ticket":ticket})))
 }
 async fn cancel(
     State(app): State<App>,
@@ -140,12 +152,11 @@ async fn cancel(
     Json(input): Json<Ticket>,
 ) -> Result<Json<Value>, Code> {
     let owner = native_owner_hash(&native_owner(&app, &headers)?);
-    let mut pending = app.storage_reviews.lock().map_err(storage_error)?;
-    let p = pending.get(&input.ticket).ok_or(Code::CONFLICT)?;
-    if p.owner != owner || p.node != node || p.product != product {
-        return Err(Code::CONFLICT);
-    }
-    pending.remove(&input.ticket);
+    app.storage_reviews
+        .take_if(&owner, input.ticket, |p| {
+            p.node == node && p.product == product
+        })
+        .map_err(review_error)?;
     Ok(Json(json!({"outcome":"canceled"})))
 }
 async fn apply(
@@ -162,19 +173,12 @@ async fn apply(
         .clone()
         .try_acquire_owned()
         .map_err(|_| Code::TOO_MANY_REQUESTS)?;
-    let p = {
-        let mut pending = app.storage_reviews.lock().map_err(storage_error)?;
-        pending.retain(|_, p| p.expires > Instant::now());
-        let p = pending.get(&input.ticket).ok_or(Code::CONFLICT)?;
-        if p.owner != native_owner_hash(&token)
-            || p.node != node
-            || p.product != product
-            || p.vault != vault
-        {
-            return Err(Code::CONFLICT);
-        }
-        pending.remove(&input.ticket).ok_or(Code::CONFLICT)?
-    };
+    let p = app
+        .storage_reviews
+        .take_if(&native_owner_hash(&token), input.ticket, |p| {
+            p.node == node && p.product == product && p.vault == vault
+        })
+        .map_err(review_error)?;
     crate::product_config_audit::record(
         app.paths.state(),
         input.ticket,

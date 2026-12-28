@@ -53,8 +53,7 @@ struct Manager {
     native_reviews: std::sync::Mutex<std::collections::HashMap<uuid::Uuid, PendingNativeReview>>,
     product_reviews:
         std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_config::Pending>>,
-    storage_reviews:
-        std::sync::Mutex<std::collections::HashMap<uuid::Uuid, product_storage::Pending>>,
+    storage_reviews: crate::config_reviews::Reviews<String, product_storage::Pending>,
     backup: skillstore_backup::BackupState,
     plugin_reviews: hermes_skillstore_plugin::Reviews,
     journal: std::sync::Mutex<crate::journal::Journal>,
@@ -915,6 +914,7 @@ async fn owner_logout(State(app): State<App>, headers: axum::http::HeaderMap) ->
         && let Ok(mut sessions) = app.owner_sessions.lock()
     {
         sessions.revoke(token);
+        let _ = app.storage_reviews.revoke(&native_owner_hash(token));
     }
     Code::NO_CONTENT
 }
@@ -1532,25 +1532,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         install_readers: Arc::new(Semaphore::new(2)),
         native_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
         product_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
-        storage_reviews: std::sync::Mutex::new(std::collections::HashMap::new()),
+        storage_reviews: crate::config_reviews::Reviews::default(),
         backup: skillstore_backup::BackupState::new(),
         plugin_reviews: hermes_skillstore_plugin::Reviews::default(),
     });
-    {
-        // Drop expired connection profiles even when nobody opens another review.
-        let app = Arc::downgrade(&app);
-        tokio::spawn(async move {
-            let mut timer = tokio::time::interval(std::time::Duration::from_secs(30));
-            loop {
-                timer.tick().await;
-                let Some(app) = app.upgrade() else { break };
-                if let Ok(mut pending) = app.storage_reviews.lock() {
-                    let now = std::time::Instant::now();
-                    pending.retain(|_, review| review.expires > now);
-                }
-            }
-        });
-    }
     #[cfg(feature = "vault")]
     {
         let app = Arc::downgrade(&app);
