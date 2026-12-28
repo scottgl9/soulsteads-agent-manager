@@ -47,7 +47,13 @@ class CollectorTests(unittest.TestCase):
         vendor = ROOT / "vendor"
         manifest_path = vendor / "soulsteads-platform/components.json"
         manifest = json.loads(manifest_path.read_bytes())
-        self.assertEqual(manifest["source_commit"], "46b6f52cf56e80fc1bd312604eeb3c8795de116d")
+        # Use the same reviewed pin as the source verification step. This test
+        # also runs from source archives without Git metadata or a submodule.
+        verifier = (ROOT / "scripts/verify-platform.sh").read_text().splitlines()
+        pin, = (line.removeprefix("PLATFORM_COMMIT=") for line in verifier
+                if line.startswith("PLATFORM_COMMIT="))
+        self.assertRegex(pin, r"^[0-9a-f]{40}$")
+        self.assertEqual(manifest["source_commit"], pin)
         self.assertEqual(manifest["repository"], "https://github.com/soulsteads/soulsteads-platform")
         self.assertEqual(manifest["schema_version"], 1)
         sources = {
@@ -56,6 +62,13 @@ class CollectorTests(unittest.TestCase):
             "rust-strict-json": ("crates/platform-config/src/strict_json.rs", "strict_json.rs"),
             "rust-product-settings": ("crates/platform-config/src/product_settings.rs", "product_settings.rs"),
             "rust-owner-input": ("crates/platform-auth/src/owner_input.rs", "owner_input.rs"),
+            "rust-local-registration": ("crates/platform-auth/src/local_registration.rs", "local_registration.rs"),
+            "rust-desktop-session": ("crates/platform-web-security/src/desktop_session.rs", "desktop_session.rs"),
+            "rust-product-app": ("crates/platform-core/src/product_app.rs", "product_app.rs"),
+            "rust-user-service": ("crates/platform-service/src/user_service.rs", "user_service.rs"),
+            "rust-service-control": ("crates/platform-service/src/control.rs", "control.rs"),
+            "rust-service-systemd": ("crates/platform-service/src/service_systemd.rs", "service_systemd.rs"),
+            "rust-service-launchd": ("crates/platform-service/src/service_launchd.rs", "service_launchd.rs"),
             "rust-systemd-literal": ("crates/platform-service/src/systemd_literal.rs", "systemd_literal.rs"),
             "rust-config-store": ("crates/platform-config-store/src/config_store.rs", "config_store.rs"),
             "rust-database": ("crates/platform-config-store/src/database.rs", "database.rs"),
