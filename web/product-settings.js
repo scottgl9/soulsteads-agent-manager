@@ -5,14 +5,14 @@ window.ManagerProductSettings = {
     const button = (label, fn) => { const b = el("button", label); b.type = "button"; b.onclick = fn; return b; };
     const section = el("div");
     const status = el("p", "Choose a machine and product, then inspect its host-granted settings.");
-    status.setAttribute("role", "status");
+    status.setAttribute("role", "status"); status.tabIndex = -1;
     const node = el("select"), product = el("select"), form = el("div"), review = el("div"), storage = el("div");
     form.className = "product-settings-form";
     review.className = "product-settings-review"; storage.className = "product-settings-storage";
     let storageView = null;
     node.setAttribute("aria-label", "Settings machine"); product.setAttribute("aria-label", "Settings product");
     const label = (text, control) => { const l = el("label", text); l.append(control); return l; };
-    let revision = null, ticket = null, ticketRoute = null, generation = 0, selectedNode = "", selectedProduct = "";
+    let revision = null, ticket = null, ticketRoute = null, generation = 0, reviewSequence = 0, selectedNode = "", selectedProduct = "";
     const controls = new Map();
     const controlValue = input => input.type === "checkbox" ? input.checked : input.value;
     const dirty = () => [...controls.values()].some(({input, initial}) => !input.disabled && controlValue(input) !== initial);
@@ -59,7 +59,7 @@ window.ManagerProductSettings = {
       }
       if (!editable) { form.append(el("p", "This host grant permits inspection only.")); return; }
       const reviewButton = button("Review changes", async () => {
-        const selected = route(), current = generation;
+        const selected = route(), current = generation, sequence = ++reviewSequence;
         try {
           const changes = [];
           for (const {field, input, hint, error} of controls.values()) {
@@ -79,7 +79,30 @@ window.ManagerProductSettings = {
           for (const change of changes) { const previous = controls.get(change.field).field; const after = result.snapshot.fields.find(f => f.id === change.field); review.append(el("p", `${previous.label}: ${JSON.stringify(previous.value.value)} → ${JSON.stringify(after.value.value)}${previous.restart_required ? " (restart required)" : ""}`)); }
           if (changes.some(change => change.field === "listen_port")) review.append(el("p", "After restarting the product, update its observation port and any application binding in Settings so Manager reconnects to the new listener."));
           const actions = el("div"); actions.className = "product-review-actions";
-          actions.append(button("Confirm and apply", async () => { const saved = ticket; ticket = null; review.replaceChildren(); try { const result = await api(selected + "/apply", {ticket: saved}); if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied(); if (current !== generation || selected !== route()) return; status.textContent = result.outcome === "applied" ? (selected.includes("%40manager/manager") ? "Applied. Manager preferences take effect now. Inspect again to make another change." : "Applied. Restart the product if required, then inspect again.") : "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } catch { if (current !== generation || selected !== route()) return; status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear(); } }), button("Cancel", async () => { const saved = ticket; ticket = null; form.inert = false; review.replaceChildren(); reviewButton.focus(); try { await api(selected + "/cancel", {ticket: saved}); if (current === generation && selected === route()) status.textContent = "Review canceled."; } catch { if (current === generation && selected === route()) status.textContent = "Review expired or could not be canceled."; } }));
+          actions.append(button("Confirm and apply", async () => {
+            const saved = ticket, hadFocus = review.contains(document.activeElement);
+            ticket = null; review.replaceChildren(); status.textContent = "Applying reviewed settings…";
+            if (hadFocus) status.focus();
+            try {
+              const result = await api(selected + "/apply", {ticket: saved});
+              if (result.outcome === "applied" && selected.includes("%40manager/manager")) void onApplied();
+              if (current !== generation || selected !== route()) return;
+              status.textContent = result.outcome === "applied" ? (selected.includes("%40manager/manager") ? "Applied. Manager preferences take effect now. Inspect again to make another change." : "Applied. Restart the product if required, then inspect again.") : "Outcome unconfirmed. Inspect the host state before trying again.";
+              clear();
+            } catch {
+              if (current !== generation || selected !== route()) return;
+              status.textContent = "Outcome unconfirmed. Inspect the host state before trying again."; clear();
+            }
+          }), button("Cancel", async () => {
+            const saved = ticket; ticket = null; form.inert = false; review.replaceChildren();
+            status.textContent = "Canceling review…"; reviewButton.focus();
+            try {
+              await api(selected + "/cancel", {ticket: saved});
+              if (current === generation && selected === route() && sequence === reviewSequence) status.textContent = "Review canceled.";
+            } catch {
+              if (current === generation && selected === route() && sequence === reviewSequence) status.textContent = "Review expired or could not be canceled.";
+            }
+          }));
           actions.firstElementChild.className = "primary"; review.append(actions);
           status.textContent = "Review the proposed values before confirming. The review expires in five minutes."; heading.focus({preventScroll:true}); review.scrollIntoView({block:"start", behavior:"instant"});
         } catch (error) { if (current !== generation || selected !== route()) return; form.inert = false; status.textContent = error.message || "Could not review settings. Inspect again."; }

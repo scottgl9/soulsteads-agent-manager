@@ -71,15 +71,51 @@ const path = require('node:path');
    if (await amount.inputValue() !== '24') throw Error('cancel discarded the draft');
    await amount.fill(original);
   }
+  const reviewButton=page.getByRole('button',{name:'Review changes',exact:true});
+  const confirmButton=page.getByRole('button',{name:'Confirm and apply',exact:true});
+  const settingsStatus=page.locator('.product-settings-selectors + [role="status"]');
+  for (const width of [390,1280]) {
+   await page.setViewportSize({width,height:844});
+   await amount.fill('30'); await reviewButton.focus(); await reviewButton.press('Enter'); await confirmButton.waitFor();
+   let release, routeStarted;
+   const hold=new Promise(resolve=>{release=resolve;});
+   const started=new Promise(resolve=>{routeStarted=resolve;});
+   await page.route('**/api/product-config/*/manager/cancel',async route=>{
+    const response=await route.fetch(); routeStarted(response.status()); await hold;
+    if (width === 390) await route.fulfill({response}); else await route.fulfill({status:503});
+   },{times:1});
+   try {
+    await page.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
+    if (await started !== 200) throw Error('host did not cancel the first review');
+    await amount.fill('31'); await reviewButton.press('Enter'); await confirmButton.waitFor();
+    const replied=page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/manager/cancel'));
+    release(); await replied;
+    await page.waitForTimeout(100);
+    if (await settingsStatus.textContent() !== 'Review the proposed values before confirming. The review expires in five minutes.') throw Error('an older cancel overwrote the active review status');
+    await page.getByRole('button',{name:'Cancel',exact:true}).press('Enter');
+    await page.getByText('Review canceled.',{exact:true}).waitFor();
+    await amount.fill(original);
+   } finally { release(); }
+  }
   await page.setViewportSize({width:390,height:844});
-  for (const size of ['24','48']) {
+  for (const [size,width] of [['24',390],['48',1280]]) {
+   await page.setViewportSize({width,height:844});
    await page.getByRole('button',{name:'Inspect',exact:true}).click();
    const field=page.getByLabel('Inventory items per page',{exact:true});await field.waitFor();
    await field.fill(size);await page.getByRole('button',{name:'Review changes',exact:true}).click();
    await page.getByRole('heading',{name:'Review settings'}).waitFor();
-   await page.getByRole('button',{name:'Confirm and apply',exact:true}).click();
+   await confirmButton.focus(); await confirmButton.press('Enter');
    await page.getByText(/Applied\. Manager preferences take effect now/).waitFor();
+   if (!await settingsStatus.evaluate(el=>document.activeElement===el)) throw Error('keyboard apply did not focus the result');
   }
+  await page.setViewportSize({width:390,height:844});
+  await page.getByRole('button',{name:'Inspect',exact:true}).click();
+  await page.getByLabel('Inventory items per page',{exact:true}).fill('49');
+  await reviewButton.press('Enter'); await confirmButton.waitFor();
+  await page.route('**/api/product-config/*/manager/apply',route=>route.fulfill({status:503}),{times:1});
+  await confirmButton.focus(); await confirmButton.press('Enter');
+  await page.getByText('Outcome unconfirmed. Inspect the host state before trying again.',{exact:true}).waitFor();
+  if (!await settingsStatus.evaluate(el=>document.activeElement===el)) throw Error('unconfirmed keyboard apply did not focus the result');
   await page.getByRole('button',{name:'Inspect',exact:true}).click();
   if (await page.getByLabel('Inventory items per page',{exact:true}).inputValue() !== '48') throw Error('second preference did not persist');
   const checkbox=page.getByLabel('Compact inventory rows',{exact:true});
