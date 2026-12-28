@@ -103,6 +103,7 @@ pub(crate) fn run(action: Action) -> Result<()> {
         home.join("Library/LaunchAgents/com.soulsteads.agent-manager.plist")
     } else {
         env::var_os("XDG_CONFIG_HOME")
+            .filter(|value| !value.is_empty())
             .map(PathBuf::from)
             .unwrap_or_else(|| home.join(".config"))
             .join("systemd/user/soulsteads-agent-manager.service")

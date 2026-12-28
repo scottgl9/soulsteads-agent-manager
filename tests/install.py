@@ -748,6 +748,32 @@ def test_downloaded_prepared_release():
         print('PASS: saved installer prepares and starts the published console without a service manager')
 
 
+def test_empty_config_home():
+    """The CLI and the installer must both select HOME/.config on Linux."""
+    if host_platform.system() != 'Linux':
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        env = install_environment(home, 'Linux')
+        command = [BINARY, 'service', 'status', '--json']
+
+        def status(value):
+            run_env = env.copy()
+            if value is not None:
+                run_env['XDG_CONFIG_HOME'] = value
+            return subprocess.run(command, cwd=home, env=run_env, capture_output=True,
+                                  text=True, timeout=15)
+
+        default = status(None)
+        assert default.returncode == 0 and not json.loads(default.stdout)['installed']
+        for value in ['', str(home / '.config')]:
+            result = status(value)
+            assert result.returncode == 0 and result.stdout == default.stdout, result.stderr
+        assert status('relative').returncode != 0
+        assert not (home / 'systemd').exists()
+        print('PASS: unset and empty XDG_CONFIG_HOME agree, relative override refused')
+
+
 def test_upgraded_service(platform):
     """An in-place v0.2.0 upgrade must reattach its own private state."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -825,6 +851,7 @@ if __name__ == '__main__':
     test_setup_code_requires_enrollment_support()
     test_install('Linux', require_code=True)
     test_linux_unit_path()
+    test_empty_config_home()
     test_linux_failed_fragment_path_blocks_activation()
     test_linux_drop_ins_block_activation()
     test_relative_checkout_ignores_cdpath()

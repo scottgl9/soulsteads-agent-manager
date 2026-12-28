@@ -1,4 +1,5 @@
 """Opt-in disposable hosted Linux package service qualification; no session creation."""
+import json
 import os
 from pathlib import Path
 import re
@@ -153,6 +154,13 @@ def main():
                 'unexpected installed unit')
         stage = 'actual systemd user service'
         pid = check_service(url)
+        stage = 'running unit with an empty XDG configuration override'
+        result = subprocess.run([EXE, 'service', 'status', '--json'],
+                                env=dict(os.environ, XDG_CONFIG_HOME=''),
+                                capture_output=True, text=True, timeout=15)
+        require(result.returncode == 0, stage)
+        observed = json.loads(result.stdout)
+        require(observed['installed'] and observed['state'] == 'running', stage)
         if compose:
             stage = 'installed-service three-receipt task composition'
             # Only the ordinary, freshly installed and checked service can
