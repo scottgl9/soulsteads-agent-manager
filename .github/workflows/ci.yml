@@ -140,6 +140,12 @@ jobs:
       - run: python3 tests/fleet.py
       - run: python3 tests/owner_cli.py
       - run: python3 tests/install.py
+      - run: python3 -B tests/service-app-cli.py
+      - name: Verify local registration and desktop selection
+        if: runner.os == 'Linux'
+        run: |
+          python3 -B tests/local-registration.py target/debug/soulsteads-agent-manager
+          python3 -B tests/app-discovery.py target/debug/soulsteads-agent-manager
       - name: Verify real owner enrollment and sign-in in Chromium
         if: runner.os == 'Linux' && runner.arch == 'X64'
         shell: bash
@@ -149,6 +155,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/manager-browser/node_modules"
           export CHROMIUM="$(command -v google-chrome || command -v chromium)"
           MANAGER_BIN=target/debug/soulsteads-agent-manager node tests/owner-browser.cjs
+          python3 -B tests/local-registration-browser.py target/debug/soulsteads-agent-manager
       - name: Verify first-run Overview and Setup registration in Chromium
         if: runner.os == 'Linux' && runner.arch == 'X64'
         shell: bash

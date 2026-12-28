@@ -719,6 +719,23 @@ def test_downloaded_prepared_release():
         print('PASS: saved installer prepares and starts the published console without a service manager')
 
 
+def test_reattach_existing():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        env = install_environment(home, 'Linux')
+        with socket.socket() as sock:
+            sock.bind(('127.0.0.1', 0)); port = sock.getsockname()[1]
+        args = ['/bin/bash', ROOT / 'install.sh', '--prepare', '--binary', BINARY, '--port', str(port)]
+        first = subprocess.run(args, env=env, cwd=home, capture_output=True, text=True, timeout=30)
+        assert first.returncode == 0, first.stderr
+        state = home / '.soulsteads/manager'
+        before = {p.name:p.read_bytes() for p in state.iterdir() if p.is_file()}
+        retry = subprocess.run(args + ['--reuse-state'], env=env, cwd=home, capture_output=True, text=True, timeout=30)
+        assert retry.returncode == 0, retry.stderr
+        assert before == {p.name:p.read_bytes() for p in state.iterdir() if p.is_file()}
+        print('PASS: explicit reattachment preserves all existing Manager state')
+
+
 if __name__ == '__main__':
     if sys.argv[1:] == ['--streamed-release']:
         test_no_login_session()
@@ -729,6 +746,7 @@ if __name__ == '__main__':
         test_downloaded_prepared_release()
         sys.exit()
     test_shared_bin_conflict()
+    test_reattach_existing()
     test_install('Linux', require_code=True)
     test_linux_unit_path()
     test_linux_failed_fragment_path_blocks_activation()

@@ -9,7 +9,7 @@ install_manager() (
     fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
     usage() {
         cat <<'HELP'
-Usage: bash install.sh [--prepare] [--require-setup-code] [--port PORT] [--release | --binary /absolute/path/to/soulsteads-agent-manager]
+Usage: bash install.sh [--prepare] [--reuse-state] [--require-setup-code] [--port PORT] [--release | --binary /absolute/path/to/soulsteads-agent-manager]
 
 Install a verified release from a download, build a source checkout with
 Cargo, or copy an explicitly selected Manager binary. Use --release to
@@ -29,6 +29,7 @@ HELP
     force_release=0
     prepare=0
     require_setup_code=0
+    reuse_state=0
     while (( $# )); do
         case $1 in
             -h|--help) usage; exit 0 ;;
@@ -37,6 +38,7 @@ HELP
             --release) force_release=1; shift ;;
             --prepare) prepare=1; shift ;;
             --require-setup-code) require_setup_code=1; shift ;;
+            --reuse-state) reuse_state=1; shift ;;
             *) fail "Unknown argument: $1" ;;
         esac
     done
@@ -87,7 +89,15 @@ HELP
     check_dir "$suite"
     check_dir "$bin"
     if [[ -e $exe || -L $exe ]]; then check_exe; fi
-    [[ ! -e $state && ! -L $state ]] || fail "Refusing to replace $state; see docs/service.md."
+    if [[ $reuse_state == 1 ]]; then
+        check_dir "$state"
+        [[ -d $state && ! -L $state && -O $state ]] || fail "Existing private state required: $state"
+        state_mode=$(stat -c '%a' "$state" 2>/dev/null || stat -f '%Lp' "$state") || fail "Cannot inspect $state"
+        [[ $state_mode =~ ^[0-7]{1,4}$ ]] && (( (8#$state_mode & 0077) == 0 )) || fail "Use private state (0700): $state"
+        [[ -e $exe && ! -L $exe ]] || fail "Existing installed Manager executable required: $exe"
+    else
+        [[ ! -e $state && ! -L $state ]] || fail "Refusing to replace $state; see docs/service.md."
+    fi
     for tool in openssl curl; do command -v "$tool" >/dev/null || fail "Install $tool first."; done
     service_guide=https://github.com/soulsteads/soulsteads-agent-manager/blob/main/docs/service.md#if-the-service-installer-cannot-start
     platform=$(uname -s)
@@ -194,7 +204,7 @@ HELP
         if [[ ! -e $shared ]]; then mkdir -m 700 "$shared" || fail "Could not create $shared"; fi
         check_dir "$shared"
     done
-    mkdir -m 700 "$state"
+    if [[ $reuse_state == 0 ]]; then mkdir -m 700 "$state"; fi
     trap 'printf "Setup incomplete. Inspect %s before retrying. See docs/service.md.\n" "$state${file:+ and $file}" >&2' ERR
     if [[ ! -e $exe && ! -L $exe ]]; then
         # Publish exclusively from the private bin directory. A concurrent
@@ -212,27 +222,33 @@ HELP
         )
     fi
     verify_exe
-    if [[ -n $release ]]; then
+    if [[ -n $release && $reuse_state == 0 ]]; then
         mkdir "$state/notices"
         cp -R "$release/LICENSE" "$release/NOTICE" "$release/dependency-notices" "$state/notices/"
     fi
-    openssl rand -hex 32 > "$state/key"
-    verify_exe
-    if "$exe" account-enrollment --help >/dev/null 2>&1; then
-        : > "$state/owner-enrollment-required"
-    elif "$exe" account-setup --help >/dev/null 2>&1; then
-        : > "$state/owner-setup-required"
+    if [[ $reuse_state == 0 ]]; then
+        openssl rand -hex 32 > "$state/key"
+        verify_exe
+        if "$exe" account-enrollment --help >/dev/null 2>&1; then
+            : > "$state/owner-enrollment-required"
+        elif "$exe" account-setup --help >/dev/null 2>&1; then
+            : > "$state/owner-setup-required"
+        fi
+        if [[ $require_setup_code == 0 && -f $state/owner-enrollment-required ]] && "$exe" account-local-setup --help >/dev/null 2>&1; then
+            "$exe" account-local-setup "$state" --port "$port"
+        fi
+        printf '[[machine]]\nid = "local"\nlocal = "%s/node.toml"\n' "$state" > "$state/fleet.toml"
+        printf 'id = "local"\n[[resource]]\nid = "console"\nkind = "manager"\nport = %s\n' "$port" > "$state/node.toml"
+    else
+        "$exe" check-inventory "$state" --port "$port" >/dev/null || fail "Existing Manager configuration is invalid."
     fi
-    if [[ $require_setup_code == 0 && -f $state/owner-enrollment-required ]] && "$exe" account-local-setup --help >/dev/null 2>&1; then
-        "$exe" account-local-setup "$state" --port "$port"
-    fi
-    printf '[[machine]]\nid = "local"\nlocal = "%s/node.toml"\n' "$state" > "$state/fleet.toml"
-    printf 'id = "local"\n[[resource]]\nid = "console"\nkind = "manager"\nport = %s\n' "$port" > "$state/node.toml"
     verify_exe
     printf '%s\n' '{"op":"inventory","node":"local"}' | "$exe" node "$state/node.toml" >/dev/null
     url=http://127.0.0.1:$port
     print_sign_in() {
-        if [[ -f $state/open-setup.html ]]; then
+        if [[ -f $state/owner-account.json ]]; then
+            printf 'Open %s/ and sign in with your existing username and password.\n' "$url"
+        elif [[ -f $state/open-setup.html ]]; then
             printf 'Manager runs at %s/. Open %s/open-setup.html on this computer to create your account.\n' "$url" "$state"
         elif [[ -f $state/owner-enrollment-required ]]; then
             printf 'Open %s/ to create your account. On the Manager host, run:\n' "$url"

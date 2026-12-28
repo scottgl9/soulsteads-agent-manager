@@ -84,6 +84,12 @@ The v0.2.0 Homebrew formula includes that release's service installer. Its servi
 
 To update the CLI, run `brew upgrade soulsteads/manager/soulsteads-agent-manager`. For an existing service, follow the [binary upgrade instructions](#existing-or-incomplete-installation) separately.
 
+To recreate a removed user service while keeping an existing private Manager directory and the same installed executable, run `soulsteads-agent-manager service install --port PORT`. The installer validates the existing configuration and refuses to replace an existing service definition. Use the original port. The standalone installer offers the equivalent `--reuse-state` option.
+
+For the optional Linux native desktop client, run `soulsteads-agent-manager app`. Use `--port PORT` for a non-default console or `--open-setup /absolute/path/open-setup.html` to open the private first-account launcher. Install the desktop client separately.
+
+Manage the installed user service with `soulsteads-agent-manager service status` (or `status --json`), `start`, `stop`, `restart`, `enable`, and `disable`. `service uninstall --yes` removes the user service definition and keeps Manager configuration and data.
+
 ## First sign-in
 
 1. If the installer prints a private `open-setup.html` path, open that file on the Manager host to create the first username and password. The launcher expires after 15 minutes and can be used once. If it expires, use the enrollment code method below. Otherwise open the printed address, normally `http://127.0.0.1:7810/`, in a browser on the Manager host.

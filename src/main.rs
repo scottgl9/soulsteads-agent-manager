@@ -37,10 +37,19 @@ mod manager_preferences;
 #[allow(dead_code)]
 #[path = "../vendor/soulsteads-platform/messaging_settings.rs"]
 mod messaging_settings;
+mod manager_app;
+mod manager_service;
 mod messaging_artifact;
 mod native_candidate;
 mod node;
 mod owner;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/product_app.rs"]
+mod product_app;
+#[rustfmt::skip]
+#[allow(dead_code)]
+#[path = "../vendor/soulsteads-platform/user_service.rs"]
+mod user_service;
 #[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/local_registration.rs"]
 mod local_registration;
@@ -89,6 +98,18 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open the optional native Manager desktop app.
+    App {
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+        #[arg(long)]
+        open_setup: Option<PathBuf>,
+    },
+    /// Install or control the current user's Manager service.
+    Service {
+        #[command(subcommand)]
+        action: manager_service::Action,
+    },
     /// Identify the compile-time service shim in an explicitly enabled test build.
     #[cfg(feature = "activation-fixture")]
     #[command(hide = true)]
@@ -331,6 +352,8 @@ enum RemoteInstallCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::App { port, open_setup } => manager_app::launch(port, open_setup)?,
+        Command::Service { action } => manager_service::run(action)?,
         #[cfg(feature = "activation-fixture")]
         Command::ActivationFixturePath => println!("{}", node::systemctl_program()),
         Command::ProductSettingsAudit { root } => {
