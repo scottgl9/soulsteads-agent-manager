@@ -21,6 +21,9 @@ with tempfile.TemporaryDirectory(prefix='manager-app-') as d:
  assert run('--port',str(other),'--open-setup',str(root/'open-setup.html')).returncode!=0
  preference=home/'.config/soulsteads/desktop/manager.port';preference.parent.mkdir(parents=True);preference.write_text(str(other)+'\n')
  result=run();assert result.returncode==0 and result.stdout.splitlines()==['--port',str(other)]
+ assert run('--open-setup',str(root/'open-setup.html')).returncode!=0
+ preference.write_text(str(port));assert run().stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')]
+ preference.write_text(str(other))
  result=run('--port',str(port));assert result.returncode==0 and result.stdout.splitlines()==['--port',str(port),'--open-setup',str(root/'open-setup.html')]
  preference.write_text('not-a-port');assert run().returncode!=0
  assert run('--port',str(port)).returncode==0

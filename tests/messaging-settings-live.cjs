@@ -57,7 +57,15 @@ let stage = 'browser startup';
     await input.fill('17'); await button('Review changes').click();
     await page.getByText(/dev · Message cooldown \(seconds\): 9 → 17/).waitFor();
     await button('Confirm and apply').click(); await page.getByText(/Applied. Restart/).waitFor();
+    stage = 'repeated Messaging setting';
+    await button('Inspect').click();
+    const second=page.getByLabel('dev · Message cooldown (seconds) (restart required)',{exact:true});
+    assert.equal(await second.inputValue(),'17');
+    await second.fill('18'); await button('Review changes').click();
+    await page.getByText(/dev · Message cooldown \(seconds\): 17 → 18/).waitFor();
+    await button('Confirm and apply').click(); await page.getByText(/Applied. Restart/).waitFor();
+    await button('Inspect').click(); assert.equal(await second.inputValue(),'18');
     assert.deepEqual(errors,[]);
-    console.log('Mobile browser: empty Gateway, changed-field recovery and private Messaging edit passed.');
+    console.log('Mobile browser: empty Gateway, changed-field recovery and repeated private Messaging edits passed.');
   } finally { await browser.close(); }
 })().catch(error=>{console.error(`Messaging browser failed during ${stage} (${error.name || 'Error'}).`);process.exit(1)});

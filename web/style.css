@@ -188,6 +188,7 @@ button.primary:hover:not(:disabled) {
 }
 
 #signin,
+#local-setup,
 dialog,
 .card,
 #hermesDiscovery {
@@ -199,7 +200,8 @@ dialog,
   overflow-wrap: anywhere;
 }
 
-#signin {
+#signin,
+#local-setup {
   width: min(100%, 410px);
   padding: clamp(20px, 5vw, 32px);
   box-shadow: var(--shadow);
@@ -245,17 +247,23 @@ dialog,
 }
 
 #signin input,
-#signin button {
+#signin button,
+#local-setup input:not([type="hidden"]),
+#local-setup button {
   width: 100%;
   min-height: 44px;
 }
 
-#signin label {
+#signin label,
+#local-setup label {
   display: block;
   margin-bottom: 5px;
   font-size: 0.9rem;
   font-weight: 650;
 }
+
+#local-setup .local-setup-field { margin-top: 12px; }
+#local-setup .local-setup-hint { margin: 5px 0 0; font-size: .875rem; color: var(--muted); }
 
 #signin > div:not(.identity) + div {
   margin-top: 12px;
@@ -1480,3 +1488,5 @@ iframe {
 .product-settings-selectors select { min-width: 150px; max-width: 100%; }
 
 .product-settings-form[inert] { opacity: .65; }
+.product-settings-form .product-boolean { display: flex; align-items: center; gap: 8px; }
+.product-settings-form .product-boolean input { width: 18px; height: 18px; min-height: 0; flex: none; }

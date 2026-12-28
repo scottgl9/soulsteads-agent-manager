@@ -1,3 +1,35 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Create your Manager account · Soulsteads</title><link rel="stylesheet" href="/style.css"><script defer src="/local-setup.js"></script></head>
-<body><main id="login"><form id="local-setup"><div class="identity"><img class="mark" src="/mark.svg" width="48" height="48" alt=""><div><p class="kicker">Soulsteads</p><h1>Agent Manager</h1></div></div><h2>Create your account</h2><p>Create the first owner account for this Manager.</p><input type="hidden" id="grant" value="GRANT_PLACEHOLDER"><label for="username">Username</label><input id="username" autocomplete="username" maxlength="48" required><label for="password">Password</label><input id="password" type="password" autocomplete="new-password" minlength="15" maxlength="512" required><p id="problem" role="status"></p><button class="primary">Create account</button></form></main></body></html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Create your Manager account · Soulsteads</title>
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/local-setup.js"></script>
+  </head>
+  <body>
+    <main id="login">
+      <form id="local-setup">
+        <div class="identity">
+          <img class="mark" src="/mark.svg" width="48" height="48" alt="" />
+          <div><p class="kicker">Soulsteads</p><h1>Agent Manager</h1></div>
+        </div>
+        <h2 class="signin-heading">Create your account</h2>
+        <p class="signin-intro">Create the first owner account for this Manager.</p>
+        <input type="hidden" id="grant" value="GRANT_PLACEHOLDER" />
+        <div class="local-setup-field">
+          <label for="username">Username</label>
+          <input id="username" autocomplete="username" maxlength="48" pattern="[A-Za-z0-9][A-Za-z0-9._-]{0,47}" aria-describedby="username-hint" required />
+          <p id="username-hint" class="local-setup-hint">Start with a letter or number. Use letters, numbers, dots, underscores, or hyphens.</p>
+        </div>
+        <div class="local-setup-field">
+          <label for="password">Password</label>
+          <input id="password" type="password" autocomplete="new-password" minlength="15" maxlength="512" aria-describedby="password-hint" required />
+          <p id="password-hint" class="local-setup-hint">Use at least 15 characters and at most 512 UTF-8 bytes.</p>
+        </div>
+        <p id="problem" role="status"></p>
+        <button class="primary">Create account</button>
+      </form>
+    </main>
+  </body>
+</html>

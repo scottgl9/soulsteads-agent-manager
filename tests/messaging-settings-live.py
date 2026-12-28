@@ -94,7 +94,7 @@ LogLevel ERROR
     node=shutil.which('node') or '/home/linuxbrew/.linuxbrew/bin/node'
     browser=subprocess.run([node,str(pathlib.Path(__file__).with_name('messaging-settings-live.cjs')),origin],input=key+'\n',env=browser_env,capture_output=True,text=True,timeout=100)
     if browser.returncode:raise RuntimeError(browser.stdout+browser.stderr)
-    after=json.loads(config.read_text());assert after['agents'][0]['config']['rateLimitSeconds']==17
+    after=json.loads(config.read_text());assert after['agents'][0]['config']['rateLimitSeconds']==18
     assert after['agents'][0]['config']['telegram']['token']=='synthetic-private-token' and after['agents'][0]['config']['acp']['command']=='synthetic-private-command'
     assert after['agents'][1]['config']['botName']=='{env:VERY_PRIVATE_REFERENCE}'
     print('Restricted SSH Messaging: private-field omission, safe edits and changed-field recovery passed.')

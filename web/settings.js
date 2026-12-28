@@ -1,6 +1,6 @@
 "use strict";
 window.ManagerSettings = (() => {
-  function render(out, { api, el, text, box, btn }) {
+  function render(out, { api, el, text, box, btn, openProductSettings }) {
     const card = box("card settings-advanced");
     const intro = text("Edit the console inventory or a local machine policy. Remote machine policies remain on their owning machines. Keep these files private; do not put passwords in them.");
     const label = el("label", "Settings document");
@@ -86,6 +86,9 @@ window.ManagerSettings = (() => {
       finally { review.disabled = false; }
     });
     portCard.append(el("h2", "Listener port"), text("Prepare a host-side change to the console address. Manager will not change or restart your service automatically."), portLabel, review, plan);
+    out.append(box("card", el("h2", "Product and service settings"),
+      text("To inspect or change settings for an enrolled product, open Product settings. Host approval is required for product settings."),
+      btn("Open product settings", openProductSettings)));
     window.ManagerSettingsGuided.render(out, { api, el, text, box, btn, dirty,
       refresh: async name => { if (select.value === name) await load(); } });
     out.append(card, portCard);

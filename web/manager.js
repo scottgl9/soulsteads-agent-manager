@@ -3068,7 +3068,7 @@
     if (tab === "Settings") {
       $("scope").textContent = "Configuration";
       out.dataset.settingsActive = tab;
-      settingsDirty = window.ManagerSettings.render(out, { api, el, text, box, btn });
+      settingsDirty = window.ManagerSettings.render(out, { api, el, text, box, btn, openProductSettings: () => { navigate("Product settings"); focusContent(); } });
       return;
     }
     if (tab === "Setup") {
