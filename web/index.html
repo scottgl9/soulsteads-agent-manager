@@ -37,8 +37,8 @@
           </div>
         </div>
         <h2 id="owner-heading" class="signin-heading">Sign in</h2>
-        <p id="signin-intro" class="signin-intro">Sign in to view your private Agent inventory.</p>
-        <div id="key-field">
+        <p id="signin-intro" class="signin-intro">Checking your sign-in…</p>
+        <div id="key-field" hidden>
           <label for="key" id="key-label">Access key</label>
           <input autocomplete="off" type="password" id="key" aria-describedby="problem" required />
           <p id="local-setup-help" hidden>On this computer, open <code>~/.soulsteads/manager/open-setup.html</code> to create your account, or use an enrollment code below.</p>
@@ -68,7 +68,8 @@
           <button id="generated-saved" type="button">I saved it</button>
         </div>
         <p id="problem" role="status"></p>
-        <button id="signin-submit" class="primary">Sign in</button>
+        <button id="signin-submit" class="primary" disabled hidden>Sign in</button>
+        <button id="signin-retry" class="primary" type="button" hidden>Try again</button>
         <button id="owner-enroll" type="button" hidden>Create an owner account</button>
       </form>
     </main>
@@ -98,6 +99,10 @@
             <span id="time" aria-live="polite"></span><button id="refresh">Refresh</button>
           </div>
         </header>
+        <div id="signout-problem" class="row warning" hidden>
+          <span role="alert">Could not confirm sign-out. Check the Manager service and try again.</span>
+          <button id="retry-signout" type="button">Retry sign-out</button>
+        </div>
         <p id="notice" role="status"></p>
         <section id="serviceRecovery" class="card service-recovery" aria-labelledby="serviceRecoveryTitle" hidden>
           <div class="row section-header">

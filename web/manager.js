@@ -1,6 +1,19 @@
 "use strict";
 (() => {
   const $ = (id) => document.getElementById(id);
+  // This hint selects a transport. The service validates the listener,
+  // request origin, isolated cookie and per-window binding independently.
+  const desktop = location.protocol === "http:" && location.hostname === "127.0.0.1"
+    && Number(location.port) >= 1024 && navigator.userAgent.endsWith(" SoulsteadsDesktop/manager");
+  const credentials = desktop ? "same-origin" : "omit";
+  const desktopBinding = value => typeof value === "string" && /^desktop\.[a-f0-9]{64}$/.test(value);
+  function authHeaders(token) {
+    const scheme = desktop && desktopBinding(token) ? "DesktopSession" : "Bearer";
+    return {
+      ...(desktop ? { "X-Soulsteads-Desktop": "1" } : {}),
+      ...(token ? { Authorization: `${scheme} ${token}` } : {}),
+    };
+  }
   const names = {
     manager: "Agent Manager",
     home: "Agent Home",
@@ -393,6 +406,7 @@
     $(id)?.focus();
   }
   function logout(message = "") {
+    $("signout-problem").hidden = true;
     productSettingsCleanup?.(); productSettingsCleanup = null;
     softwareAuditPanel = null;
     rememberSession("");
@@ -472,9 +486,9 @@
       method: body ? "POST" : "GET",
       cache: "no-store",
       redirect: "error",
-      credentials: "omit",
+      credentials,
       headers: {
-        Authorization: `Bearer ${key}`,
+        ...authHeaders(key),
         "Content-Type": "application/json",
         ...(token ? { "X-Manager-Vault-Session": token } : {}),
       },
@@ -527,9 +541,9 @@
   function lockVaultSession(bearer, token) {
     if (!bearer || !token) return;
     return fetch("/api/vault", {
-      method: "POST", cache: "no-store", redirect: "error", credentials: "omit", keepalive: true,
+      method: "POST", cache: "no-store", redirect: "error", credentials, keepalive: true,
       headers: {
-        Authorization: `Bearer ${bearer}`, "Content-Type": "application/json",
+        ...authHeaders(bearer), "Content-Type": "application/json",
         "X-Manager-Vault-Session": token,
       },
       body: '{"op":"lock"}',
@@ -665,7 +679,7 @@
     if (session !== current) return;
     if (!preferencesLoaded) void loadPreferences();
     if ($("shell").hidden) {
-      if (!restoring) {
+      if (!restoring && !desktop) {
         logout("Manager unavailable.");
         return;
       }
@@ -3587,7 +3601,38 @@
       void refreshVaultInventory();
     }
   });
-  $("logout").onclick = () => { if (!unsavedSettings() || window.confirm("Discard unsaved settings changes?")) logout(); };
+  $("logout").onclick = async () => {
+    if (unsavedSettings() && !window.confirm("Discard unsaved settings changes?")) return;
+    if (!desktop) return logout();
+    // Wait for revocation before showing the sign-in form. An interrupted
+    // request can otherwise leave a live cookie behind for the next launch.
+    const current = session;
+    const binding = key;
+    $("signout-problem").hidden = true;
+    $("logout").disabled = true;
+    $("logout").textContent = "Signing out…";
+    try {
+      await lockVaultSession(binding, activeVaultSession());
+      if (current !== session) return;
+      setVaultSession("");
+      await ownerRequest("logout", {}, binding);
+    } catch (error) {
+      if (error.message !== "401") {
+        if (current === session) {
+          expand("menu", false);
+          $("signout-problem").hidden = false;
+          $("retry-signout").focus();
+          if (tab === "Vault") vault?.refresh();
+        }
+        return;
+      }
+    } finally {
+      $("logout").disabled = false;
+      $("logout").textContent = "Sign out";
+    }
+    if (current === session) logout();
+  };
+  $("retry-signout").onclick = () => $("logout").click();
   $("key").oninput = () => {
     $("key").removeAttribute("aria-invalid");
     $("problem").classList.remove("error");
@@ -3597,10 +3642,10 @@
   const ownerRequest = async (path, body, bearer = "") => {
     const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
       method: body ? "POST" : "GET", cache: "no-store", redirect: "error",
-      credentials: "omit", keepalive: path === "logout",
+      credentials, keepalive: path === "logout",
       headers: {
         ...(body ? { "Content-Type": "application/json" } : {}),
-        ...(bearer ? { Authorization: `Bearer ${bearer}` } : {}),
+        ...authHeaders(bearer),
       },
       body: body ? JSON.stringify(body) : undefined,
     });
@@ -3609,6 +3654,7 @@
   };
   function showAuth(mode) {
     authMode = mode;
+    const unavailable = mode === "unavailable";
     const setup = mode === "required" || mode === "enroll" || mode === "enrollment";
     const account = mode === "account";
     const withKey = setup || mode === "legacy";
@@ -3626,12 +3672,15 @@
     $("owner-generate").checked = false;
     $("generated-field").hidden = true;
     $("generated-password").value = "";
-    $("signin-intro").textContent = mode === "enrollment"
+    $("signin-intro").textContent = unavailable ? "Manager could not check your sign-in."
+      : mode === "enrollment"
       ? "Enter the one-time enrollment code from the Manager host to create your username and password."
       : setup ? "Create the owner account. Enter the private setup key from this Manager's host."
+      : desktop ? "This app keeps you signed in for up to 8 hours. Sign out before sharing this computer."
       : "Sign in to view your private Agent inventory.";
     $("signin-submit").textContent = setup ? "Create account" : "Sign in";
-    $("signin-submit").hidden = false;
+    $("signin-submit").hidden = unavailable;
+    $("signin-retry").hidden = !unavailable;
     $("signin-submit").disabled = mode === "loading" || mode === "unavailable";
     $("owner-enroll").hidden = mode !== "legacy";
     toggleGenerated();
@@ -3656,8 +3705,10 @@
     $("owner-password").focus();
   };
   const sessionKey = "manager-session";
-  const opaqueSession = value => typeof value === "string" && /^owner\.[a-f0-9]{64}$/.test(value);
+  const opaqueSession = value => desktop ? desktopBinding(value)
+    : typeof value === "string" && /^owner\.[a-f0-9]{64}$/.test(value);
   function savedSession() {
+    if (desktop) return "";
     try {
       const stored = sessionStorage.getItem(sessionKey);
       if (opaqueSession(stored)) return stored;
@@ -3666,6 +3717,7 @@
     return "";
   }
   function rememberSession(token) {
+    if (desktop) return;
     try {
       if (opaqueSession(token)) sessionStorage.setItem(sessionKey, token);
       else sessionStorage.removeItem(sessionKey);
@@ -3682,15 +3734,46 @@
     void refresh("", restoring);
   }
   const restored = savedSession();
-  const authReady = ownerRequest("", null, restored).then(result => {
-    showAuth(result.mode);
-    $("local-setup-help").hidden = !(result.mode === "enrollment" && result.local_setup_available);
-    if (restored && result.session_active === true) beginSession(restored, true);
-    else if (restored) logout("Your session ended. Sign in again.");
-  }).catch(() => {
-    showAuth("unavailable");
-    $("problem").textContent = "Could not check the Manager sign-in mode. Reload to try again.";
-  });
+  async function checkSignIn() {
+    $("signin-retry").disabled = true;
+    try {
+      const result = await ownerRequest("", null, restored);
+      showAuth(result.mode);
+      $("problem").textContent = "";
+      $("local-setup-help").hidden = !(result.mode === "enrollment" && result.local_setup_available);
+      if (desktop && desktopBinding(result.desktop_binding)) beginSession(result.desktop_binding, true);
+      else if (restored && result.session_active === true) beginSession(restored, true);
+      else if (restored) logout("Your session ended. Sign in again.");
+      else ($("username-field").hidden ? $("key") : $("owner-username")).focus();
+    } catch {
+      showAuth("unavailable");
+      $("problem").textContent = "Check the Manager service and try again.";
+      $("signin-retry").disabled = false;
+      $("signin-retry").focus();
+    }
+  }
+  let authReady = checkSignIn();
+  $("signin-retry").onclick = () => { authReady = checkSignIn(); };
+  if (desktop) {
+    // A window left in the background may have been signed out in a
+    // different window. Check its own binding without adopting a newer one.
+    let checking = false;
+    const recheck = async () => {
+      if (checking || document.hidden || !desktopBinding(key) || $("logout").disabled) return;
+      const current = session;
+      checking = true;
+      try {
+        const status = await ownerRequest("", null, key);
+        if (session === current && status.session_active !== true) {
+          showAuth(status.mode);
+          logout("Your session ended. Sign in again.");
+        }
+      } catch { /* A temporary outage does not mean the session ended. */ }
+      finally { checking = false; }
+    };
+    window.addEventListener("focus", recheck);
+    document.addEventListener("visibilitychange", recheck);
+  }
   $("signin").onsubmit = async (e) => {
     e.preventDefault();
     if (busy) return;

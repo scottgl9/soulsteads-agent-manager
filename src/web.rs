@@ -1,5 +1,6 @@
 mod app_login;
 mod containers;
+mod desktop;
 mod hermes_skillstore_plugin;
 mod product_config;
 mod product_storage;
@@ -130,18 +131,21 @@ struct NativeConfirmation {
     release: String,
 }
 
-fn native_owner(app: &App, headers: &axum::http::HeaderMap) -> Result<String, Code> {
-    let token = owner_token(headers).ok_or(Code::UNAUTHORIZED)?;
+fn native_owner(app: &App, headers: &axum::http::HeaderMap) -> Result<owner::Session, Code> {
+    // The gate already checked the actual method and write Origin. Recheck
+    // the same session before and after long-running product operations.
+    let desktop = desktop::request(app, headers, "GET")?;
+    let token = desktop::credential(headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
     let setup = owner::setup(app.paths.state()).map_err(storage_error)?;
-    if !session_active(app, token, setup) {
+    if !session_active(app, &token, setup) {
         return Err(Code::UNAUTHORIZED);
     }
-    Ok(token.to_owned())
+    Ok(token)
 }
 
-fn native_owner_hash(token: &str) -> String {
+fn native_owner_hash(token: &owner::Session) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    format!("{:x}", Sha256::digest(token.token.as_bytes()))
 }
 
 fn native_target<'a>(
@@ -1053,8 +1057,19 @@ async fn owner_status(
     {
         result["local_setup_available"] = json!(true);
     }
-    if let Some(token) = owner_token(&headers) {
-        result["session_active"] = json!(session_active(&app, token, setup));
+    let desktop = desktop::request(&app, &headers, "GET")?;
+    if let Some(token) = desktop::credential(&headers, desktop.as_ref()) {
+        result["session_active"] = json!(session_active(&app, &token, setup));
+    } else if !headers.contains_key("authorization")
+        && let Some((token, binding)) = desktop.and_then(|request| request.resume())
+    {
+        let session = owner::Session {
+            token: token.to_owned(),
+            transport: owner::Transport::Desktop,
+        };
+        if session_active(&app, &session, setup) {
+            result["desktop_binding"] = json!(binding);
+        }
     }
     Ok(Json(result))
 }
@@ -1125,8 +1140,9 @@ struct OwnerLogin {
 
 async fn owner_login(
     State(app): State<App>,
+    headers: axum::http::HeaderMap,
     Json(credentials): Json<OwnerLogin>,
-) -> Result<Json<Value>, Code> {
+) -> Result<Response, Code> {
     let slot = owner_auth_slot(&app, true)?;
     let root = app.paths.state().to_path_buf();
     let valid = tokio::task::spawn_blocking(move || {
@@ -1139,13 +1155,13 @@ async fn owner_login(
     if !valid {
         return Err(Code::UNAUTHORIZED);
     }
-    issue_session(&app, owner::Setup::Account)
+    issue_session(&app, &headers, owner::Setup::Account)
 }
 
 async fn legacy_login(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
-) -> Result<Json<Value>, Code> {
+) -> Result<Response, Code> {
     if !legacy_bearer(&app, &headers) {
         return Err(Code::UNAUTHORIZED);
     }
@@ -1154,41 +1170,57 @@ async fn legacy_login(
     {
         return Err(Code::CONFLICT);
     }
-    issue_session(&app, owner::Setup::Legacy)
+    issue_session(&app, &headers, owner::Setup::Legacy)
 }
 
-fn issue_session(app: &App, mode: owner::Setup) -> Result<Json<Value>, Code> {
-    let token = app
+fn issue_session(
+    app: &App,
+    headers: &axum::http::HeaderMap,
+    mode: owner::Setup,
+) -> Result<Response, Code> {
+    let desktop = desktop::request(app, headers, "POST")?;
+    let transport = if desktop.is_some() {
+        owner::Transport::Desktop
+    } else {
+        owner::Transport::Browser
+    };
+    let session = app
         .owner_sessions
         .lock()
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
-        .issue(mode);
-    Ok(Json(json!({"session": token})))
+        .issue(mode, transport);
+    if let Some(request) = desktop {
+        let (binding, cookie) = request
+            .issue(&session.token, owner::TTL)
+            .ok_or(Code::INTERNAL_SERVER_ERROR)?;
+        return desktop::with_cookie(Json(json!({"session": binding})).into_response(), cookie);
+    }
+    Ok(Json(json!({"session": session.token})).into_response())
 }
 
-fn session_active(app: &App, token: &str, mode: owner::Setup) -> bool {
+fn session_active(app: &App, token: &owner::Session, mode: owner::Setup) -> bool {
     app.owner_sessions
         .lock()
         .is_ok_and(|sessions| sessions.active(token, mode))
 }
 
-async fn owner_logout(State(app): State<App>, headers: axum::http::HeaderMap) -> Code {
-    if let Some(token) = owner_token(&headers)
-        && let Ok(mut sessions) = app.owner_sessions.lock()
-    {
-        sessions.revoke(token);
-        let _ = app.storage_reviews.revoke(&native_owner_hash(token));
+async fn owner_logout(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Response, Code> {
+    let desktop = desktop::request(&app, &headers, "POST")?;
+    let response = Code::NO_CONTENT.into_response();
+    if let Some(token) = desktop::credential(&headers, desktop.as_ref()) {
+        app.owner_sessions
+            .lock()
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+            .revoke(&token);
+        let _ = app.storage_reviews.revoke(&native_owner_hash(&token));
+        if let Some(request) = desktop {
+            return desktop::with_cookie(response, request.clear());
+        }
     }
-    Code::NO_CONTENT
-}
-
-fn owner_token(headers: &axum::http::HeaderMap) -> Option<&str> {
-    headers
-        .get("authorization")?
-        .to_str()
-        .ok()?
-        .strip_prefix("Bearer ")
-        .filter(|token| token.starts_with(owner::SESSION_PREFIX))
+    Ok(response)
 }
 
 fn legacy_bearer(app: &App, headers: &axum::http::HeaderMap) -> bool {
@@ -1210,9 +1242,11 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
                 "/api/owner/setup" | "/api/owner/login" | "/api/owner/legacy-login"
             )
     );
-    let owner_session = owner_token(h).is_some_and(|token| {
-        owner::setup(app.paths.state()).is_ok_and(|mode| session_active(&app, token, mode))
-    });
+    let desktop = desktop::request(&app, h, req.method().as_str());
+    let owner_session = desktop::credential(h, desktop.as_ref().ok().and_then(Option::as_ref))
+        .is_some_and(|token| {
+            owner::setup(app.paths.state()).is_ok_and(|mode| session_active(&app, &token, mode))
+        });
     let protected_write = !matches!(req.method().as_str(), "GET" | "HEAD")
         && (owner_session
             || path.starts_with("/api/owner/")
@@ -1229,7 +1263,8 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     // Fetch metadata identifies browser requests without changing the existing
     // Origin requirement for trusted host-key API callers.
     let browser = h.contains_key("sec-fetch-site");
-    let legacy_allowed = legacy_bearer(&app, h)
+    let legacy_allowed = !h.contains_key("x-soulsteads-desktop")
+        && legacy_bearer(&app, h)
         && (!browser || matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Legacy)));
 
     let local_open = req.method() == axum::http::Method::POST
@@ -1246,7 +1281,8 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
                 .map(|(name, value)| (name.as_str(), value.as_bytes())),
         );
     let mut session = None;
-    let mut res = if (path == crate::local_registration::PATH && !local_open)
+    let mut res = if desktop.is_err()
+        || (path == crate::local_registration::PATH && !local_open)
         || (!local_open
             && (h.get("host").is_none_or(|v| v != app.host.as_str())
                 || ((h.contains_key("origin") || protected_write) && !same_origin)))

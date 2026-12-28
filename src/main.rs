@@ -7,6 +7,9 @@ mod admin_static;
 #[path = "../vendor/soulsteads-platform/database.rs"]
 mod database;
 #[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/desktop_session.rs"]
+mod desktop_session;
+#[rustfmt::skip]
 #[path = "../vendor/soulsteads-platform/config_reviews.rs"]
 mod config_reviews;
 #[rustfmt::skip]

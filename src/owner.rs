@@ -25,7 +25,7 @@ const ENROLLMENT_RECORD: &str = "owner-enrollment.json";
 const LOCAL_SETUP: &str = "owner-local-setup";
 const ENROLLMENT_LOCK: &str = "owner-enrollment.lock";
 const ENROLLMENT_TTL: u64 = 30 * 60;
-const TTL: Duration = Duration::from_secs(60 * 60 * 8);
+pub(crate) const TTL: Duration = Duration::from_secs(60 * 60 * 8);
 pub(crate) const SESSION_PREFIX: &str = "owner.";
 
 #[derive(Serialize, Deserialize)]
@@ -330,11 +330,25 @@ pub(crate) fn verify(root: &Path, username: &str, password: &str) -> Result<bool
     Ok(valid_password && bool::from(username.as_bytes().ct_eq(account.username.as_bytes())))
 }
 
+// Bind the transport at issuance so a desktop cookie cannot double as a
+// browser bearer, or a tab token as a persistent desktop sign-in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum Transport {
+    Browser,
+    Desktop,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub(crate) struct Session {
+    pub token: String,
+    pub transport: Transport,
+}
+
 #[derive(Default)]
-pub(crate) struct Sessions(std::collections::HashMap<String, (Instant, Setup)>);
+pub(crate) struct Sessions(std::collections::HashMap<Session, (Instant, Setup)>);
 
 impl Sessions {
-    pub(crate) fn issue(&mut self, mode: Setup) -> String {
+    pub(crate) fn issue(&mut self, mode: Setup, transport: Transport) -> Session {
         debug_assert!(matches!(mode, Setup::Account | Setup::Legacy));
         let now = Instant::now();
         self.0.retain(|_, (expiry, _)| *expiry > now);
@@ -352,15 +366,16 @@ impl Sessions {
             Uuid::new_v4().simple(),
             Uuid::new_v4().simple()
         );
-        self.0.insert(token.clone(), (now + TTL, mode));
-        token
+        let session = Session { token, transport };
+        self.0.insert(session.clone(), (now + TTL, mode));
+        session
     }
-    pub(crate) fn active(&self, token: &str, mode: Setup) -> bool {
+    pub(crate) fn active(&self, token: &Session, mode: Setup) -> bool {
         self.0
             .get(token)
             .is_some_and(|(expiry, issued_mode)| *issued_mode == mode && *expiry > Instant::now())
     }
-    pub(crate) fn revoke(&mut self, token: &str) {
+    pub(crate) fn revoke(&mut self, token: &Session) {
         self.0.remove(token);
     }
 }
@@ -491,7 +506,7 @@ mod tests {
     #[test]
     fn sessions_keep_their_sign_in_mode_and_absolute_deadline() {
         let mut sessions = Sessions::default();
-        let legacy = sessions.issue(Setup::Legacy);
+        let legacy = sessions.issue(Setup::Legacy, Transport::Browser);
         let expiry = sessions.0[&legacy].0;
         assert!(sessions.active(&legacy, Setup::Legacy));
         assert!(!sessions.active(&legacy, Setup::Account));
@@ -502,14 +517,31 @@ mod tests {
     }
 
     #[test]
+    fn desktop_sessions_cannot_change_transport_or_extend_their_deadline() {
+        let mut sessions = Sessions::default();
+        let desktop = sessions.issue(Setup::Account, Transport::Desktop);
+        let browser = Session {
+            token: desktop.token.clone(),
+            transport: Transport::Browser,
+        };
+        let expires = sessions.0[&desktop].0;
+        assert!(!sessions.active(&browser, Setup::Account));
+        assert!(!sessions.active(&desktop, Setup::Legacy));
+        assert!(sessions.active(&desktop, Setup::Account));
+        assert_eq!(sessions.0[&desktop].0, expires);
+        sessions.0.get_mut(&desktop).unwrap().0 = Instant::now();
+        assert!(!sessions.active(&desktop, Setup::Account));
+    }
+
+    #[test]
     fn sessions_can_be_revoked_and_the_live_set_is_bounded() {
         let mut sessions = Sessions::default();
-        let first = sessions.issue(Setup::Account);
+        let first = sessions.issue(Setup::Account, Transport::Browser);
         assert!(sessions.active(&first, Setup::Account));
         sessions.revoke(&first);
         assert!(!sessions.active(&first, Setup::Account));
         for _ in 0..40 {
-            sessions.issue(Setup::Account);
+            sessions.issue(Setup::Account, Transport::Browser);
         }
         assert_eq!(sessions.0.len(), 32);
     }

@@ -447,6 +447,9 @@ For the read-only Chromium service test, set `HERMES_UNIT` and `SOULSTEADS_UNIT`
 Run `CHROMIUM=/path/to/chrome MANAGER_BIN=/path/to/soulsteads-agent-manager node tests/session-refresh.cjs`
 with Playwright available to exercise owner and legacy sign-in in a sandboxed Chromium.
 The fixture covers refresh, temporary inventory outages, Vault locking, logout and session invalidation.
+Run the same command with `desktop` after the filename to check only the
+desktop transport across complete browser process restarts. The test uses a
+temporary profile and checks browser isolation and stale windows.
 
 With Playwright available to Node and Chromium installed, set `CHROMIUM`, `MANAGER_BIN`, `MESSAGING_BIN` and `ACP_BIN` to absolute executable paths, then `node tests/browser.cjs`. Use Messaging's `soulsteads-messaging` and `acp-fixture` binaries from the same checkout (`cargo build --locked --no-default-features --bin soulsteads-messaging --bin acp-fixture`). This exercises the real browser chat and WebSocket against a disposable test backend, not a live agent. Run from a private scratch working directory on Linux for browser temporary files.
 

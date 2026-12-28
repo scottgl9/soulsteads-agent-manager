@@ -202,6 +202,138 @@ async function storageDisabled(browser) {
   } finally { await page.close(); await stop(child); }
 }
 
+async function desktop(mode) {
+  const folder = fixture(mode);
+  const profile = fs.mkdtempSync(path.join(root, "desktop-"));
+  const userAgent = "Mozilla/5.0 AppleWebKit/605.1.15 SoulsteadsDesktop/manager";
+  const marker = { "X-Soulsteads-Desktop": "1", "User-Agent": userAgent };
+  let { child, url } = await serve(folder);
+  const port = new URL(url).port;
+  let context;
+  const errors = [];
+  async function launch(native = true) {
+    if (context) await context.close();
+    context = await chromium.launchPersistentContext(profile, {
+      executablePath: process.env.CHROMIUM, chromiumSandbox: true,
+      userAgent: native ? userAgent : undefined,
+    });
+    context.setDefaultTimeout(6000);
+    context.on("weberror", error => errors.push(error.error().message));
+    const page = context.pages()[0];
+    await page.goto(url);
+    return page;
+  }
+  const setup = async () => {
+    const response = await fetch(url + "/api/owner/setup", {
+      method: "POST", headers: { ...auth(key), Origin: url, "Content-Type": "application/json" },
+      body: JSON.stringify({ username: "owner", password }),
+    });
+    assert.equal(response.status, 200);
+  };
+  const form = async page => {
+    await page.locator("#signin-submit:enabled").waitFor();
+    assert(await page.locator("#shell").isHidden());
+  };
+  const emptyStorage = async page => {
+    const state = await tabState(page);
+    assert(state.token === null && !state.keys.length && !state.persistent && !state.cookies,
+      "desktop sign-in must not store proof in web storage");
+  };
+  try {
+    if (mode === "account") await setup();
+    const credential = mode === "account" ? password : key;
+    let page = await launch();
+    const login = page.waitForResponse(r => r.url().endsWith("login"));
+    await signIn(page, mode, credential);
+    await inventory(page);
+    const binding = (await (await login).json()).session;
+    await emptyStorage(page);
+    assert(/^desktop\.[a-f0-9]{64}$/.test(binding));
+    const cookies = await context.cookies();
+    assert.equal(cookies.length, 1);
+    const cookie = cookies[0];
+    assert(cookie.httpOnly && cookie.sameSite === "Strict" && cookie.path === "/api");
+    assert.equal(cookie.name, "soulsteads-manager-desktop-" + port);
+    assert(cookie.expires > Date.now() / 1000 && cookie.expires <= Date.now() / 1000 + 28801);
+    assert(/^owner\.[a-f0-9]{64}$/.test(cookie.value) && !cookie.value.includes(key));
+    const bound = { ...marker, Cookie: cookie.name + "=" + cookie.value, Authorization: "DesktopSession " + binding };
+    const status = async headers => (await fetch(url + "/api/fleet", { headers })).status;
+    assert.equal(await status(bound), 200);
+    assert.equal(await status({ ...marker, Cookie: bound.Cookie }), 401);
+    assert.equal(await status({ ...marker, Authorization: bound.Authorization }), 401);
+    assert.equal(await status(auth(cookie.value)), 401);
+    assert.equal(await status({ ...bound, Authorization: "DesktopSession desktop." + "0".repeat(64) }), 401);
+    assert.equal((await fetch(url + "/api/owner/logout", { method: "POST", headers: bound })).status, 403);
+    const bindingResponse = await fetch(url + "/api/owner", { headers: { ...marker, Cookie: bound.Cookie } });
+    assert(!bindingResponse.headers.has("set-cookie"));
+    const resumed = await bindingResponse.json();
+    assert(resumed.desktop_binding === binding && !JSON.stringify(resumed).includes(cookie.value));
+    if (mode === "account") {
+      await button(page, "Vault").click();
+      await page.getByLabel("Vault passphrase").fill("fixture vault " + randomBytes(18).toString("hex"));
+      await button(page, "Create vault").click();
+      await page.getByText("Vault created and unlocked.", { exact: true }).waitFor();
+    }
+    page = await launch();
+    await inventory(page);
+    await emptyStorage(page);
+    assert.equal((await context.cookies())[0].expires, cookie.expires);
+    if (mode === "account") {
+      await button(page, "Vault").click();
+      await page.getByRole("heading", { name: "Unlock the local vault", exact: true }).waitFor();
+      // The inventory notice is intentionally hidden in these views.
+      // Sign-out failures need an independent, reachable recovery action.
+      for (const view of ["Vault", "Storage", "Containers"]) {
+        if (view !== "Vault") await button(page, view).click();
+        await page.route("**/api/owner/logout", route => route.fulfill({ status: 503 }), { times: 1 });
+        await button(page, "Sign out").click();
+        await page.getByText(/Could not confirm sign-out/).waitFor();
+        await button(page, "Retry sign-out").waitFor();
+        assert(await page.locator("#shell").isVisible());
+        assert.equal(await status(bound), 200);
+      }
+      await page.route("**/api/owner", route => route.fulfill({ status: 503 }), { times: 1 });
+      await page.reload();
+      await button(page, "Try again").click();
+      await inventory(page);
+      await emptyStorage(page);
+    }
+    // Even a browser with the same cookie jar must not resume a desktop session.
+    await form(await launch(false));
+    page = await launch();
+    await inventory(page);
+    const stale = await context.newPage();
+    await stale.goto(url);
+    await inventory(stale);
+    await page.route("**/api/owner/logout", route => route.abort(), { times: 1 });
+    await button(page, "Sign out").click();
+    await button(page, "Retry sign-out").waitFor();
+    const logout = page.waitForResponse(r => r.url().endsWith("/api/owner/logout"));
+    await button(page, "Retry sign-out").click();
+    assert.equal((await logout).status(), 204);
+    assert.equal(await status(bound), 401);
+    assert.equal((await context.cookies()).length, 0);
+    await signIn(page, mode, credential);
+    await inventory(page);
+    await stale.bringToFront();
+    // Headless browsers can keep both pages visible throughout the test.
+    await stale.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await form(stale);
+    await stale.getByText("Your session ended. Sign in again.", { exact: true }).waitFor();
+    page = await launch();
+    await inventory(page);
+    if (mode === "legacy") {
+      await setup();
+    } else {
+      await stop(child);
+      ({ child } = await serve(folder, port));
+    }
+    await form(await launch());
+    assert.deepEqual(errors, []);
+    console.log(`PASS desktop ${mode}: relaunch, browser isolation, Vault lock, logout, stale window, invalidation`);
+  } finally { await context?.close(); await stop(child); }
+}
+
 async function main() {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: true });
   try {
@@ -209,6 +341,10 @@ async function main() {
     if (!selection || selection === "legacy") await exercise(browser, "legacy");
     if (!selection || selection === "account") await exercise(browser, "account");
     if (!selection) await storageDisabled(browser);
+    if (!selection || selection === "desktop") {
+      await desktop("account");
+      await desktop("legacy");
+    }
   } finally { await browser.close(); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; })

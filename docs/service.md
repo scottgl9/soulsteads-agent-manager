@@ -142,6 +142,13 @@ a password manager. The owner record contains a salted Argon2id hash.
 
 ### What happens to sign-in sessions
 
+The Linux desktop app remembers your sign-in when you close and reopen
+the app on this computer. The session lasts up to eight hours from sign-in
+and belongs to this Manager port and OS user. The app keeps the session in
+an HttpOnly cookie in its private profile. Reopening never unlocks Vault.
+Use **Sign out** before sharing your computer. Restarting the Manager
+service, switching ports or signing out requires a fresh sign-in.
+
 For current builds that implement owner accounts and temporary browser sessions, the browser keeps only an opaque session token in session storage for the
 current Manager origin and tab. Refresh restores the session while it is
 valid. The eight-hour limit starts at sign-in and refresh does not extend
