@@ -8,8 +8,14 @@
   const credentials = desktop ? "same-origin" : "omit";
   async function desktopDeadline(operation) {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 5000);
-    try { return await operation(controller.signal); }
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error("Manager request timed out"));
+        controller.abort();
+      }, 5000);
+    });
+    try { return await Promise.race([operation(controller.signal), timeout]); }
     finally { clearTimeout(timer); }
   }
   const desktopBinding = value => typeof value === "string" && /^desktop\.[a-f0-9]{64}$/.test(value);
@@ -3703,6 +3709,7 @@
       : setup ? "Create the owner account. Enter the private setup key from this Manager's host."
       : desktop ? "This app keeps you signed in for up to 8 hours. Sign out before sharing this computer."
       : "Sign in to view your private Agent inventory.";
+    $("signin-intro").hidden = false;
     $("signin-submit").textContent = setup ? "Create account" : "Sign in";
     $("signin-submit").hidden = unavailable;
     $("signin-retry").hidden = !unavailable;
@@ -3760,9 +3767,9 @@
   }
   const restored = savedSession();
   async function checkSignIn() {
-    $("signin-retry").disabled = true;
-    $("signin-retry").textContent = "Checking…";
-    $("problem").textContent = "Checking sign-in…";
+    $("signin-retry").hidden = true;
+    $("signin-intro").hidden = true;
+    $("problem").textContent = "Checking your sign-in…";
     try {
       const result = await ownerRequest("", null, restored);
       showAuth(result.mode);
@@ -3775,9 +3782,8 @@
     } catch {
       showAuth("unavailable");
       $("problem").textContent = "Check the Manager service and try again.";
-      $("signin-retry").disabled = false;
       $("signin-retry").focus();
-    } finally { $("signin-retry").textContent = "Try again"; }
+    }
   }
   let authReady = checkSignIn();
   $("signin-retry").onclick = () => { authReady = checkSignIn(); };

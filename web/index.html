@@ -37,7 +37,7 @@
           </div>
         </div>
         <h2 id="owner-heading" class="signin-heading">Sign in</h2>
-        <p id="signin-intro" class="signin-intro">Checking your sign-in…</p>
+        <p id="signin-intro" class="signin-intro" hidden></p>
         <div id="key-field" hidden>
           <label for="key" id="key-label">Access key</label>
           <input autocomplete="off" type="password" id="key" aria-describedby="problem" required />
@@ -67,7 +67,7 @@
           <input id="generated-password" autocomplete="off" readonly />
           <button id="generated-saved" type="button">I saved it</button>
         </div>
-        <p id="problem" role="status"></p>
+        <p id="problem" role="status">Checking your sign-in…</p>
         <button id="signin-submit" class="primary" disabled hidden>Sign in</button>
         <button id="signin-retry" class="primary" type="button" hidden>Try again</button>
         <button id="owner-enroll" type="button" hidden>Create an owner account</button>

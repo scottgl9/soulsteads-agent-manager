@@ -359,14 +359,48 @@ async function desktopTimeouts(browser) {
       body:JSON.stringify({username:"owner", password}),
     });
     assert.equal(setup.status, 200);
-    let pending = await hang("**/api/owner");
-    await page.goto(url); await pending.began;
+    await page.addInitScript(() => {
+      const fetch = window.fetch.bind(window);
+      window.fetch = (url, options) => {
+        if (url === "/api/owner" && !window.heldOwnerStatus) {
+          // Simulate a renderer transport that neither resolves nor rejects on abort.
+          return new Promise(resolve => {
+            window.heldOwnerStatus = {
+              signal: options.signal,
+              release: () => resolve(new Response(JSON.stringify({mode:"legacy"}))),
+            };
+          });
+        }
+        return fetch(url, options);
+      };
+    });
+    const checking = page.getByText(/Checking (your )?sign-in…/);
+    const checkPending = async () => {
+      await page.locator("#signin").getByRole("status").getByText("Checking your sign-in…", {exact:true}).waitFor();
+      assert.equal(await checking.count(), 1);
+    };
+    await page.goto(url);
+    await checkPending();
     await button(page, "Try again").waitFor();
     await page.getByText("Check the Manager service and try again.", {exact:true}).waitFor();
-    await pending.end();
+    assert(await page.evaluate(() => window.heldOwnerStatus.signal.aborted));
+    let resumeRetry;
+    const retryHeld = new Promise(resolve => { resumeRetry = resolve; });
+    await page.route("**/api/owner", async route => {
+      await retryHeld;
+      await route.continue();
+    }, {times:1});
     await button(page, "Try again").click();
-    await button(page, "Sign in").waitFor();
-    pending = await hang("**/api/owner/login");
+    await checkPending();
+    await page.evaluate(async () => {
+      window.heldOwnerStatus.release();
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    await checkPending();
+    assert(await button(page, "Sign in").isHidden());
+    resumeRetry();
+    await page.getByLabel("Username", {exact:true}).waitFor();
+    let pending = await hang("**/api/owner/login");
     await signIn(page, "account", password); await pending.began;
     await page.getByText("Signing in…", {exact:true}).waitFor();
     await page.getByText("Could not confirm sign-in. Check the Manager service, then try again.", {exact:true}).waitFor();
