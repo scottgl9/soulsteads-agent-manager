@@ -41,6 +41,9 @@ mod messaging_artifact;
 mod native_candidate;
 mod node;
 mod owner;
+#[rustfmt::skip]
+#[path = "../vendor/soulsteads-platform/local_registration.rs"]
+mod local_registration;
 mod pairing;
 mod paths;
 mod policy_edit;
@@ -220,6 +223,12 @@ enum Command {
     },
     /// Print a one-time owner enrollment code on the private host terminal.
     AccountEnrollment { root: PathBuf },
+    /// Prepare the private launcher for a newly installed local console.
+    AccountLocalSetup {
+        root: PathBuf,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: u16,
+    },
     /// Create the first console owner in an existing private Manager directory.
     AccountSetup {
         root: PathBuf,
@@ -735,6 +744,9 @@ async fn main() -> Result<()> {
             output,
             edit,
         } => policy_edit::stage(&node, &policy, &resource, &expected_sha256, &output, edit)?,
+        Command::AccountLocalSetup { root, port } => {
+            owner::prepare_local_setup(&root, port)?;
+        }
         Command::AccountEnrollment { root } => {
             use std::io::IsTerminal;
             ensure!(

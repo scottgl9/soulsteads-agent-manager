@@ -43,6 +43,8 @@ struct Manager {
     csp: axum::http::HeaderValue,
     #[cfg(feature = "vault")]
     app_launches: Semaphore,
+    local_registration: Option<crate::local_registration::Registration>,
+    local_port: u16,
     owner_sessions: std::sync::Mutex<owner::Sessions>,
     owner_auth_pending: Arc<Semaphore>,
     owner_auth_last: std::sync::Mutex<Option<std::time::Instant>>,
@@ -1017,12 +1019,39 @@ async fn install_confirm(
     .map_err(storage_error)?
 }
 type App = Arc<Manager>;
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OpenSetup {
+    ticket: String,
+}
+
+async fn open_setup(
+    State(app): State<App>,
+    axum::Form(form): axum::Form<OpenSetup>,
+) -> Result<Response, Code> {
+    let registration = app.local_registration.as_ref().ok_or(Code::NOT_FOUND)?;
+    let grant = registration
+        .exchange(&form.ticket)
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::UNAUTHORIZED)?;
+    if grant.len() != 64 || !grant.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    let page = include_str!("../web/local-setup.html").replace("GRANT_PLACEHOLDER", &grant);
+    Ok(axum::response::Html(page).into_response())
+}
+
 async fn owner_status(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, Code> {
     let setup = owner::setup(app.paths.state()).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let mut result = json!({"mode": setup});
+    if setup == owner::Setup::Enrollment
+        && app.local_registration.as_ref().is_some_and(|r| r.pending())
+    {
+        result["local_setup_available"] = json!(true);
+    }
     if let Some(token) = owner_token(&headers) {
         result["session_active"] = json!(session_active(&app, token, setup));
     }
@@ -1055,13 +1084,17 @@ async fn owner_setup(
     Json(credentials): Json<owner::Credentials>,
 ) -> Result<Json<Value>, Code> {
     let legacy_key_valid = legacy_bearer(&app, &headers);
-    let proof = headers
+    let bearer = headers
         .get("authorization")
         .and_then(|header| header.to_str().ok())
         .and_then(|header| header.strip_prefix("Bearer "))
         .filter(|proof| proof.len() <= 128)
-        .unwrap_or_default()
-        .to_owned();
+        .unwrap_or_default();
+    let proof = app
+        .local_registration
+        .as_ref()
+        .and_then(|r| r.proof(bearer))
+        .unwrap_or_else(|| bearer.to_owned());
     let slot = owner_auth_slot(&app, false)?;
     let root = app.paths.state().to_path_buf();
     let result = tokio::task::spawn_blocking(move || {
@@ -1076,6 +1109,9 @@ async fn owner_setup(
         owner::BrowserSetupError::Unavailable => Code::SERVICE_UNAVAILABLE,
         owner::BrowserSetupError::InvalidCredentials => Code::BAD_REQUEST,
     })?;
+    if let Some(registration) = &app.local_registration {
+        registration.finish();
+    }
     Ok(Json(json!({"generated_password": password})))
 }
 
@@ -1164,6 +1200,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let h = req.headers();
     let same_origin = h.get("origin").is_some_and(|v| v == app.origin.as_str());
     let path = req.uri().path();
+    let ui_entry = path == "/";
     let owner_public = matches!(
         (req.method().as_str(), path),
         ("GET", "/api/owner")
@@ -1194,9 +1231,24 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let legacy_allowed = legacy_bearer(&app, h)
         && (!browser || matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Legacy)));
 
+    let local_open = req.method() == axum::http::Method::POST
+        && req
+            .uri()
+            .path_and_query()
+            .is_some_and(|p| p.as_str() == crate::local_registration::PATH)
+        && owner::local_setup_pending(app.paths.state()).unwrap_or(false)
+        && app.local_registration.as_ref().is_some_and(|r| r.pending())
+        && crate::local_registration::permits_open(
+            true,
+            app.local_port,
+            h.iter()
+                .map(|(name, value)| (name.as_str(), value.as_bytes())),
+        );
     let mut session = None;
-    let mut res = if h.get("host").is_none_or(|v| v != app.host.as_str())
-        || ((h.contains_key("origin") || protected_write) && !same_origin)
+    let mut res = if (path == crate::local_registration::PATH && !local_open)
+        || (!local_open
+            && (h.get("host").is_none_or(|v| v != app.host.as_str())
+                || ((h.contains_key("origin") || protected_write) && !same_origin)))
     {
         Code::FORBIDDEN.into_response()
     } else if path.starts_with("/api/") && !(owner_public || owner_session || legacy_allowed) {
@@ -1210,6 +1262,17 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         next.run(req).await
     };
     let headers = res.headers_mut();
+    if ui_entry
+        || headers
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.starts_with("text/html"))
+    {
+        headers.insert(
+            "x-soulsteads-product",
+            axum::http::HeaderValue::from_static("manager"),
+        );
+    }
     if session.is_some_and(|token| !app.vault.session_active(token)) {
         headers.insert(
             vault::SESSION_STATUS_HEADER,
@@ -1728,6 +1791,12 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let (key, fleet) = configuration(&paths)?;
     owner::setup(paths.state())?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?;
+    let actual_port = listener.local_addr()?.port();
+    let local_registration = if public.is_none() && owner::local_setup_pending(paths.state())? {
+        crate::local_registration::Registration::load(paths.state(), actual_port, "manager")?
+    } else {
+        None
+    };
     let console = match public {
         Some(public) => public,
         None => console_url(listener.local_addr()?.port()),
@@ -1750,6 +1819,8 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         host: host.to_owned(),
         origin: console.origin().ascii_serialization(),
         auth: format!("Bearer {key}"),
+        local_registration,
+        local_port: actual_port,
         owner_sessions: Default::default(),
         owner_auth_pending: Arc::new(Semaphore::new(1)),
         owner_auth_last: Default::default(),
@@ -1793,6 +1864,19 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner/logout", post(owner_logout))
         .layer(DefaultBodyLimit::max(4096));
     let router = Router::new()
+        .route(
+            "/local-setup.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/local-setup.js"),
+                )
+            }),
+        )
+        .route(
+            crate::local_registration::PATH,
+            post(open_setup).layer(DefaultBodyLimit::max(4096)),
+        )
         .merge(owner_api)
         .route(
             "/",

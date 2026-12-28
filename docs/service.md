@@ -86,7 +86,7 @@ To update the CLI, run `brew upgrade soulsteads/manager/soulsteads-agent-manager
 
 ## First sign-in
 
-1. Open the printed address, normally `http://127.0.0.1:7810/`, in a browser on the Manager host.
+1. If the installer prints a private `open-setup.html` path, open that file on the Manager host to create the first username and password. The launcher expires after 15 minutes and can be used once. If it expires, use the enrollment code method below. Otherwise open the printed address, normally `http://127.0.0.1:7810/`, in a browser on the Manager host.
 2. From another computer, use a private SSH tunnel first. For the default port, run `ssh -N -L 7810:127.0.0.1:7810 user@manager-host` on your computer, then open the same address in your browser. Replace `user@manager-host` with your own SSH destination. If you chose another port during install, use that port throughout.
 
 ### Choose the setup method your build actually offers
@@ -95,6 +95,7 @@ Look at the sign-in page and the installer’s printed instructions. Current sou
 
 | What the page or installer shows | Follow this path |
 | --- | --- |
+| **Private setup launcher** — a new local install on a build with `account-local-setup` | Open the printed `open-setup.html` file on the Manager host; create a username and password, then sign in. |
 | **Access key** — the published v0.2.0 executable, including a fresh install | In a private terminal, locate the key file at the exact printed path and enter its contents in the console. No enrollment or owner-account command exists in this binary. |
 | **One-time enrollment code** — a build with `account-enrollment` | [Create your first owner](#create-your-first-owner). |
 | **Private setup key** — a build with the earlier owner setup flow | Follow the printed key/owner instructions, or use `account-setup` if that build provides it. |
@@ -104,7 +105,7 @@ Do not run a command from a different build to bypass its sign-in. Never put an 
 
 ### Create your first owner
 
-Only use this path when the installed build supports `account-enrollment` and the installer prints that command. On current-main user-service installations the command is shown below; use the actual executable and private state directory printed on the Manager host:
+Use this path when the installed build supports `account-enrollment`, including when a local setup launcher expires. To require a code on a new install, pass `--require-setup-code` to the installer. The command is shown below; use the actual executable and private state directory printed on the Manager host:
 
 ```sh
 ~/.soulsteads/bin/soulsteads-agent-manager account-enrollment ~/.soulsteads/manager

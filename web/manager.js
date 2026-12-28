@@ -3678,6 +3678,7 @@
   const restored = savedSession();
   const authReady = ownerRequest("", null, restored).then(result => {
     showAuth(result.mode);
+    $("local-setup-help").hidden = !(result.mode === "enrollment" && result.local_setup_available);
     if (restored && result.session_active === true) beginSession(restored, true);
     else if (restored) logout("Your session ended. Sign in again.");
   }).catch(() => {

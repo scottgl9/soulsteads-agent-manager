@@ -9,7 +9,7 @@ install_manager() (
     fail() { printf 'install.sh: %s\n' "$*" >&2; exit 1; }
     usage() {
         cat <<'HELP'
-Usage: bash install.sh [--prepare] [--port PORT] [--release | --binary /absolute/path/to/soulsteads-agent-manager]
+Usage: bash install.sh [--prepare] [--require-setup-code] [--port PORT] [--release | --binary /absolute/path/to/soulsteads-agent-manager]
 
 Install a verified release from a download, build a source checkout with
 Cargo, or copy an explicitly selected Manager binary. Use --release to
@@ -28,6 +28,7 @@ HELP
     binary=''
     force_release=0
     prepare=0
+    require_setup_code=0
     while (( $# )); do
         case $1 in
             -h|--help) usage; exit 0 ;;
@@ -35,6 +36,7 @@ HELP
             --binary) binary=${2:?missing binary path}; shift 2 ;;
             --release) force_release=1; shift ;;
             --prepare) prepare=1; shift ;;
+            --require-setup-code) require_setup_code=1; shift ;;
             *) fail "Unknown argument: $1" ;;
         esac
     done
@@ -221,13 +223,18 @@ HELP
     elif "$exe" account-setup --help >/dev/null 2>&1; then
         : > "$state/owner-setup-required"
     fi
+    if [[ $require_setup_code == 0 && -f $state/owner-enrollment-required ]] && "$exe" account-local-setup --help >/dev/null 2>&1; then
+        "$exe" account-local-setup "$state" --port "$port"
+    fi
     printf '[[machine]]\nid = "local"\nlocal = "%s/node.toml"\n' "$state" > "$state/fleet.toml"
     printf 'id = "local"\n[[resource]]\nid = "console"\nkind = "manager"\nport = %s\n' "$port" > "$state/node.toml"
     verify_exe
     printf '%s\n' '{"op":"inventory","node":"local"}' | "$exe" node "$state/node.toml" >/dev/null
     url=http://127.0.0.1:$port
     print_sign_in() {
-        if [[ -f $state/owner-enrollment-required ]]; then
+        if [[ -f $state/open-setup.html ]]; then
+            printf 'Manager runs at %s/. Open %s/open-setup.html on this computer to create your account.\n' "$url" "$state"
+        elif [[ -f $state/owner-enrollment-required ]]; then
             printf 'Open %s/ to create your account. On the Manager host, run:\n' "$url"
             printf '  %s account-enrollment %s\n' "$exe" "$state"
             printf 'Enter the one-time code in the web UI. For terminal setup: %s account-setup %s\n' "$exe" "$state"

@@ -22,6 +22,7 @@ const ACCOUNT: &str = "owner-account.json";
 const SETUP_REQUIRED: &str = "owner-setup-required";
 const ENROLLMENT_REQUIRED: &str = "owner-enrollment-required";
 const ENROLLMENT_RECORD: &str = "owner-enrollment.json";
+const LOCAL_SETUP: &str = "owner-local-setup";
 const ENROLLMENT_LOCK: &str = "owner-enrollment.lock";
 const ENROLLMENT_TTL: u64 = 30 * 60;
 const TTL: Duration = Duration::from_secs(60 * 60 * 8);
@@ -160,7 +161,10 @@ pub(crate) fn issue_enrollment(root: &Path) -> Result<String> {
         marker.sync_all()?;
         fs::File::open(root)?.sync_all()?;
     }
-    let code = Uuid::new_v4().simple().to_string();
+    write_enrollment(root, Uuid::new_v4().simple().to_string())
+}
+
+fn write_enrollment(root: &Path, code: String) -> Result<String> {
     let now = unix_seconds()?;
     let record = Enrollment {
         digest: Sha256::digest(code.as_bytes()).into(),
@@ -180,8 +184,35 @@ pub(crate) fn issue_enrollment(root: &Path) -> Result<String> {
     Ok(code)
 }
 
+/// Prepare a local first-install invitation; existing enrollment is never replaced.
+pub(crate) fn prepare_local_setup(root: &Path, port: u16) -> Result<()> {
+    let _lock = enrollment_lock(root)?;
+    ensure!(account(root)?.is_none(), "owner account already exists");
+    ensure!(
+        open_private(root, ENROLLMENT_REQUIRED)?.is_some()
+            && open_private(root, ENROLLMENT_RECORD)?.is_none()
+            && open_private(root, LOCAL_SETUP)?.is_none(),
+        "local setup requires a fresh installation"
+    );
+    let ticket = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+    write_enrollment(root, ticket.clone())?;
+    crate::local_registration::publish(root, port, &ticket, "manager")?;
+    let marker = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(root.join(LOCAL_SETUP))?;
+    marker.sync_all()?;
+    fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn local_setup_pending(root: &Path) -> Result<bool> {
+    Ok(setup(root)? == Setup::Enrollment && open_private(root, LOCAL_SETUP)?.is_some())
+}
+
 fn valid_enrollment(root: &Path, proof: &str) -> Result<bool> {
-    if proof.len() != 32 || !proof.bytes().all(|b| b.is_ascii_hexdigit()) {
+    if !matches!(proof.len(), 32 | 64) || !proof.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Ok(false);
     }
     let Some(file) = open_private(root, ENROLLMENT_RECORD)? else {

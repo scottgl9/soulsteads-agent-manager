@@ -97,7 +97,7 @@ def install_environment(home, platform):
     return env
 
 
-def test_install(platform):
+def test_install(platform, require_code=False):
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
         state = home / '.soulsteads/manager'
@@ -113,7 +113,7 @@ def test_install(platform):
 
         assert invoke('--help').returncode == 0, 'installer help unavailable'
         assert invoke('--port', '0').returncode != 0 and not state.exists()
-        args = ['--binary', BINARY, '--port', str(port)]
+        args = ['--binary', BINARY, '--port', str(port)] + (['--require-setup-code'] if require_code else [])
         with socket.socket() as busy:
             busy.bind(('127.0.0.1', port))
             busy.listen()
@@ -149,9 +149,17 @@ def test_install(platform):
             marker = state / 'owner-enrollment-required'
             assert marker.stat().st_mode & 0o777 == 0o600
             with client.open(url + '/api/owner', timeout=4) as response:
-                assert json.load(response) == {'mode': 'enrollment'}
-            assert 'create your account' in result.stdout and 'account-enrollment' in result.stdout
-            assert not (state / 'owner-enrollment.json').exists()
+                status = json.load(response)
+            if require_code:
+                assert status == {'mode': 'enrollment'}
+                assert 'account-enrollment' in result.stdout
+                assert not (state / 'owner-enrollment.json').exists()
+                assert not (state / 'open-setup.html').exists()
+            else:
+                assert status == {'mode': 'enrollment', 'local_setup_available': True}
+                assert 'create your account' in result.stdout and 'open-setup.html' in result.stdout
+                assert (state / 'owner-enrollment.json').exists()
+                assert (state / 'open-setup.html').stat().st_mode & 0o777 == 0o600
 
             assert len(fleet) == 1 and fleet[0]['online']
             probe, = fleet[0]['resources']
@@ -721,6 +729,7 @@ if __name__ == '__main__':
         test_downloaded_prepared_release()
         sys.exit()
     test_shared_bin_conflict()
+    test_install('Linux', require_code=True)
     test_linux_unit_path()
     test_linux_failed_fragment_path_blocks_activation()
     test_linux_drop_ins_block_activation()
