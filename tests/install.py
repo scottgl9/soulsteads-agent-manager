@@ -336,6 +336,33 @@ def linux_preflight(home):
     return env, port
 
 
+def test_setup_code_requires_enrollment_support():
+    with tempfile.TemporaryDirectory() as tmp:
+        home = Path(tmp).resolve()
+        env, port = linux_preflight(home)
+        env.pop('XDG_CONFIG_HOME', None)
+        env['UNIT_PATH_REPLY'] = f'{home}/.config/systemd/user\n'
+        binary = home / 'key-only-manager'
+        binary.write_text(f'''#!/bin/sh
+case "$1" in
+    --version) echo '{NAME} 0.2.0' ;;
+    node) exit 0 ;;
+    *) exit 2 ;;
+esac
+''')
+        binary.chmod(0o700)
+        before = set(home.rglob('*'))
+        for options in (['--prepare'], []):
+            result = subprocess.run(['/bin/bash', ROOT / 'install.sh', '--port', port, '--binary', binary,
+                                     '--require-setup-code', *options],
+                                    env=env, cwd=home, capture_output=True, text=True, timeout=30)
+            assert result.returncode == 1 and not result.stdout, result
+            assert '--require-setup-code' in result.stderr and 'account-enrollment' in result.stderr, result.stderr
+            assert 'current checkout' in result.stderr and '--binary' in result.stderr, result.stderr
+            assert set(home.rglob('*')) == before, result.stderr
+    print('PASS: explicit setup code refuses a key-only binary before publishing files or a service')
+
+
 def test_linux_unit_path():
     with tempfile.TemporaryDirectory() as tmp:
         home = Path(tmp).resolve()
@@ -734,6 +761,9 @@ def test_reattach_existing():
         before = {p.name:p.read_bytes() for p in state.iterdir() if p.is_file()}
         retry = subprocess.run(args + ['--reuse-state'], env=env, cwd=home, capture_output=True, text=True, timeout=30)
         assert retry.returncode == 0, retry.stderr
+        conflict = subprocess.run(args + ['--reuse-state', '--require-setup-code'], env=env,
+                                  cwd=home, capture_output=True, text=True, timeout=30)
+        assert conflict.returncode == 1 and 'preserves the existing sign-in method' in conflict.stderr
         assert before == {p.name:p.read_bytes() for p in state.iterdir() if p.is_file()}
         print('PASS: explicit reattachment preserves all existing Manager state')
 
@@ -749,6 +779,7 @@ if __name__ == '__main__':
         sys.exit()
     test_shared_bin_conflict()
     test_reattach_existing()
+    test_setup_code_requires_enrollment_support()
     test_install('Linux', require_code=True)
     test_linux_unit_path()
     test_linux_failed_fragment_path_blocks_activation()

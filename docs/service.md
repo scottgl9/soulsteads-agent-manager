@@ -111,7 +111,9 @@ Do not run a command from a different build to bypass its sign-in. Never put an 
 
 ### Create your first owner
 
-Use this path when the installed build supports `account-enrollment`, including when a local setup launcher expires. To require a code on a new install, pass `--require-setup-code` to the installer. The command is shown below; use the actual executable and private state directory printed on the Manager host:
+Use this path when the installed build supports `account-enrollment`, including when a local setup launcher expires. To require a code on a new install, pass `--require-setup-code` to the installer. If the selected CLI lacks that command, setup stops before installing a service or creating a key. Use a current source checkout or select a compatible CLI with `--binary`. The pinned v0.2.0 release only supports a key. For an existing installation, `--reuse-state` preserves its sign-in method.
+
+To issue a code, use the executable and private state directory printed on the Manager host.
 
 ```sh
 ~/.soulsteads/bin/soulsteads-agent-manager account-enrollment ~/.soulsteads/manager

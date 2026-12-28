@@ -19,6 +19,8 @@ under ~/.soulsteads/bin, and start a per-user service
 on Linux (systemd) or macOS (LaunchAgent). Listens on 127.0.0.1:7810 by default.
 Use --prepare to print a foreground startup command without registering or
 starting a service.
+Use --require-setup-code on a new install with a build that supports
+account-enrollment. The pinned v0.2.0 release supports key sign-in only.
 No sudo, agent discovery, remote registration or service control grants.
 Existing installations are never overwritten. See docs/service.md for maintenance.
 HELP
@@ -43,6 +45,8 @@ HELP
         esac
     done
     [[ $force_release == 0 || -z $binary ]] || fail 'Choose either --release or --binary.'
+    [[ $reuse_state == 0 || $require_setup_code == 0 ]] ||
+        fail '--require-setup-code is for new installations. --reuse-state preserves the existing sign-in method.'
     (( EUID != 0 )) || fail 'Run as your normal user, not with sudo.'
     if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port < 1024 || port > 65535 )); then
         fail 'Use a port from 1024 to 65535.'
@@ -195,6 +199,14 @@ HELP
     # as an explicitly supplied binary, and before creating state.
     if [[ -e $exe || -L $exe ]]; then verify_exe; fi
     [[ $("$binary" --version) == "$name "* ]] || fail 'Expected an Agent Manager binary.'
+    enrollment_supported=0
+    if [[ $reuse_state == 0 ]]; then
+        if "$binary" account-enrollment --help >/dev/null 2>&1; then
+            enrollment_supported=1
+        elif [[ $require_setup_code == 1 ]]; then
+            fail '--require-setup-code needs a Manager build with account-enrollment. Install from a current checkout or use --binary with a supporting build.'
+        fi
+    fi
 
     # Permit a prior identical CLI-only install, never replace a different file.
     check_dir "$suite"
@@ -229,7 +241,7 @@ HELP
     if [[ $reuse_state == 0 ]]; then
         openssl rand -hex 32 > "$state/key"
         verify_exe
-        if "$exe" account-enrollment --help >/dev/null 2>&1; then
+        if [[ $enrollment_supported == 1 ]]; then
             : > "$state/owner-enrollment-required"
         elif "$exe" account-setup --help >/dev/null 2>&1; then
             : > "$state/owner-setup-required"
