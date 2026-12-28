@@ -15,6 +15,38 @@ Use the host's actual path. Set `edit = true` only to permit reviewed edits. The
 
 In the console, choose the machine and product, inspect, edit values, review the proposed changes, and explicitly confirm. The five-minute review binds the exact settings, file identity, host policy and proposed changes. A change or replacement invalidates the review. On an unconfirmed outcome, inspect host state before another attempt. Manager does not restart services, automatically retry, or roll back changes. After changing a Workboard or Skillstore listener, restart that product using its own service controls and update the machine's observation port and any application binding separately in Settings. The inventory port probe reports TCP connectivity; it does not establish application health. Keep a host-owned recovery copy according to the product's own instructions. The owner-private audit records attempts and outcomes without setting values.
 
+## Prepare a Messaging settings grant on the owning host
+
+If Messaging inspection is unavailable, first check the selected machine's
+connection and Vault approval. A host that has not enrolled Messaging settings
+also needs the existing product-settings grant. On that machine's own terminal,
+use its Manager helper, node ID, existing private node policy and the actual
+Workspace configuration file. For the standard prepared Workspace, that file
+is `workspace.json` in the Workspace directory:
+
+```sh
+soulsteads-agent-manager check-policy MACHINE /absolute/private/node.toml \
+  --messaging-settings-example "/absolute/private/workspace/workspace.json"
+```
+
+The check verifies that the policy and Workspace file are private physical
+files, lists the supported Messaging field labels, and prints a copyable
+`[product_config.messaging]` example with `inspect = true` and `edit = false`.
+It does not show field values or credentials, write a policy, or grant access.
+The output includes the host path and agent labels, so share it only as you
+would share that local information. If Messaging is already enrolled, inspect
+the existing grant instead of adding a duplicate.
+
+Add the reviewed example to a private staged copy of the host's policy,
+preserving its other entries. Set `edit = true` in that copy only if the host
+owner permits reviewed changes. Run `check-policy MACHINE STAGED_POLICY` on
+the host, review the staged file, and activate it using the existing host-owner
+procedure. Select that machine and Messaging in **Product settings**, then
+inspect again. The CLI sequence below can inspect, preview and apply the same
+fields. If the file changes after a preview, inspect and review again; do not
+replay the old review. For SSH machines, run the example command on the remote
+host itself: the browser never selects or sends its configuration path.
+
 The CLI uses the same protocol. Save a JSON array of typed changes in an owner-private file, then use `product-settings ROOT NODE PRODUCT inspect`, `preview REVISION CHANGES_FILE`, and `apply REVIEW CHANGES_FILE`. Apply requires the exact review and changes. `product-settings-audit ROOT` reads the audit. Vault-backed SSH requires the unlocked web console.
 
 ## Manager's own preferences
@@ -59,3 +91,10 @@ Keep passwords out of command arguments.
 The optional `tests/workboard-live.py` fixture exercises an isolated Workboard listener end to end. Supply `MANAGER_BIN`, a current-source `WORKBOARD_BIN`, `NODE_PATH`, `CHROMIUM`, and a private `TMPDIR`; set `CHROMIUM_NO_SANDBOX=1` only when required by the test environment. The fixture uses temporary state and ports and never enables a user service. It verifies explicit enrollment, CLI and browser edits, the missing-grant message, a manual foreground restart, and TCP observation before and after updating the observation port.
 
 `tests/messaging-settings-live.py` exercises the shared Messaging projection and changed-field recovery over a disposable restricted SSH helper. Supply `MANAGER_BIN`, `NODE_PATH`, `CHROMIUM`, and a private `TMPDIR`; an optional `TEST_PG_PROFILE` can point to a disposable PostgreSQL fixture to verify that a shared copy remains unchanged. The test uses synthetic private fields and does not require a running Messaging or Platform service.
+
+`tests/messaging-grant-example.py` prepares a real Messaging v0.7 Workspace,
+then checks missing-grant guidance and read-only recovery for local and
+restricted loopback SSH machines at phone and desktop widths. Set
+`MANAGER_BIN`, `MESSAGING_BIN`, `NODE_PATH`, `CHROMIUM`, and a private `TMPDIR`;
+set `CHROMIUM_NO_SANDBOX=1` only if required. It also checks quoted paths,
+redaction, stale-edit refusal and a fresh reviewed edit without a user service.

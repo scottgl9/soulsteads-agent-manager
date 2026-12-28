@@ -174,7 +174,13 @@ enum Command {
     /// Read a single request on stdin, using only local grants.
     Node { config: PathBuf },
     /// Validate an existing machine policy without starting or controlling a service.
-    CheckPolicy { node: String, config: PathBuf },
+    CheckPolicy {
+        node: String,
+        config: PathBuf,
+        /// On this host, inspect a Messaging Workspace file and print a read-only grant example.
+        #[arg(long, value_name = "FILE")]
+        messaging_settings_example: Option<PathBuf>,
+    },
     /// Read the exact owner policy hash and check eligibility for offline editing.
     InspectHermesRegistration {
         node: String,
@@ -696,12 +702,25 @@ async fn main() -> Result<()> {
                 )?)?
             );
         }
-        Command::CheckPolicy { node, config } => {
-            let ids = node::policy_ids(&config, &node)?;
+        Command::CheckPolicy {
+            node,
+            config,
+            messaging_settings_example,
+        } => {
+            let (resources, example) = if let Some(path) = messaging_settings_example.as_deref() {
+                let (resources, example) =
+                    node::product_config::messaging_grant_example(&config, &node, path)?;
+                (resources, Some(example))
+            } else {
+                (node::policy_ids(&config, &node)?.len(), None)
+            };
             println!(
                 "Policy valid for {node}. Registered resources: {}.",
-                ids.len()
+                resources
             );
+            if let Some(example) = example {
+                print!("{example}");
+            }
         }
         Command::InspectHermesRegistration {
             node,

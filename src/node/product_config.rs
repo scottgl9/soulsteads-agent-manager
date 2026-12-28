@@ -26,6 +26,45 @@ impl Grant {
         Ok(())
     }
 }
+
+/// Host-local, read-only example of the existing Messaging settings grant.
+/// The browser and restricted helper do not expose this path-selection step.
+pub(crate) fn messaging_grant_example(
+    policy_path: &Path,
+    node: &str,
+    path: &Path,
+) -> Result<(usize, String)> {
+    let policy = RetainedPolicy::backup(policy_path)?;
+    let parsed = parse_policy(&policy.text, node)?;
+    let resources = parsed.resource.len();
+    ensure!(
+        !parsed.product_config.contains_key(&Product::Messaging),
+        "Messaging settings are already enrolled; inspect the existing grant instead"
+    );
+    let file = RetainedPolicy::backup(path)?;
+    ensure!(
+        std::fs::canonicalize(policy_path)? != std::fs::canonicalize(path)?,
+        "policy and Messaging settings must be distinct files"
+    );
+    let snapshot = crate::product_config::inspect(Product::Messaging, &file.text)?;
+    crate::product_settings::validate_snapshot(&snapshot)?;
+    let name = path
+        .to_str()
+        .ok_or_else(|| anyhow::anyhow!("use a UTF-8 Messaging file path"))?;
+    let quoted = serde_json::to_string(name)?;
+    let mut output = format!(
+        "\nMessaging settings on {node}: {} supported field(s). Values and credentials are not shown.\n",
+        snapshot.fields.len()
+    );
+    for field in snapshot.fields {
+        output.push_str(&format!("- {}\n", field.label));
+    }
+    output.push_str(&format!("\nRead-only example; no files were changed:\n[product_config.messaging]\npath = {quoted}\ninspect = true\nedit = false\n"));
+    output.push_str("\nAdd the example to a private staged policy. Change edit to true only if the host owner permits reviewed edits, then run check-policy again.\n");
+    policy.recheck()?;
+    file.recheck()?;
+    Ok((resources, output))
+}
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Operation {
@@ -231,6 +270,58 @@ mod tests {
     use super::*;
     use crate::product_settings::FieldValue;
     use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn messaging_grant_example_quotes_paths_redacts_values_and_writes_nothing() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))?;
+        let path = dir.path().join("workspace \"quoted\" \\ draft.json");
+        let policy = dir.path().join("node.toml");
+        let source = r#"{"stateDir":"/private/STATE_MARKER","agents":[{"id":"local","config":{"botName":"VALUE_MARKER","telegram":{"token":"SECRET_MARKER"}}}]}"#;
+        std::fs::write(&path, source)?;
+        std::fs::write(&policy, "id = \"local\"\n")?;
+        for file in [&path, &policy] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600))?;
+        }
+        let (resources, example) = messaging_grant_example(&policy, "local", &path)?;
+        assert_eq!(resources, 0);
+        assert!(
+            !example.contains("STATE_MARKER")
+                && !example.contains("VALUE_MARKER")
+                && !example.contains("SECRET_MARKER")
+        );
+        assert!(example.contains("local · Bot name"));
+        let snippet = example
+            .split("Read-only example; no files were changed:\n")
+            .nth(1)
+            .unwrap()
+            .split("\n\n")
+            .next()
+            .unwrap();
+        let value: toml::Value = toml::from_str(snippet)?;
+        assert_eq!(
+            value["product_config"]["messaging"]["path"].as_str(),
+            path.to_str()
+        );
+        assert_eq!(
+            value["product_config"]["messaging"]["inspect"].as_bool(),
+            Some(true)
+        );
+        assert_eq!(
+            value["product_config"]["messaging"]["edit"].as_bool(),
+            Some(false)
+        );
+        assert_eq!(std::fs::read_to_string(&path)?, source);
+        assert_eq!(std::fs::read_to_string(&policy)?, "id = \"local\"\n");
+        let symlink = dir.path().join("alias.json");
+        std::os::unix::fs::symlink(&path, &symlink)?;
+        assert!(messaging_grant_example(&policy, "local", &symlink).is_err());
+        assert!(messaging_grant_example(&policy, "local", &policy).is_err());
+        assert!(messaging_grant_example(&policy, "other", &path).is_err());
+        std::fs::write(&policy, format!("id = \"local\"\n{snippet}\n"))?;
+        assert!(messaging_grant_example(&policy, "local", &path).is_err());
+        Ok(())
+    }
 
     #[test]
     fn reviewed_change_is_scoped_private_and_stale_safe() -> Result<()> {
