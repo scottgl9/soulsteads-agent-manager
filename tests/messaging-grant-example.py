@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Real prepared Workspace, private local/SSH grants, and browser onboarding."""
-import hashlib, json, os, pathlib, pwd, secrets, select, shutil, socket, subprocess, sys, tempfile, time, tomllib
+import hashlib, json, os, pathlib, pwd, secrets, select, shlex, shutil, socket, subprocess, sys, tempfile, time, tomllib
 
 manager=pathlib.Path(os.environ['MANAGER_BIN']).resolve(strict=True)
 messaging=pathlib.Path(os.environ['MESSAGING_BIN']).resolve(strict=True)
@@ -67,6 +67,11 @@ LogLevel ERROR
   grant=tomllib.loads(snippet)['product_config']['messaging']
   assert grant=={'path':str(config),'inspect':True,'edit':False}
   return snippet+'\n'
+ def grant(policy, edit=False):
+  result=run(manager,'grant-messaging-settings',policy.stem,policy,config,*(['--edit'] if edit else []))
+  assert 'No files changed' in result.stdout and 'Message cooldown' in result.stdout
+  command=shlex.split(result.stdout.splitlines()[-1]); assert command[0]==str(manager)
+  assert 'applied' in run(*command).stdout
  stage='missing grant and non-writing example'
  before=digest(config); policy_before={p:digest(p) for p in (local,remote)}
  assert inspect('local',False).returncode and inspect('remote',False).returncode
@@ -88,11 +93,12 @@ LogLevel ERROR
   step('MISSING')
   stage=f'browser {width} read-only recovery'
   for p in (local,remote):
-   p.write_text(f"id='{p.stem}'\n"+examples[p]);run(manager,'check-policy',p.stem,p)
+   p.write_text(f"id='{p.stem}'\n");grant(p);run(manager,'check-policy',p.stem,p)
   step('RECOVERED','ready');browser.stdin.close();assert browser.wait(timeout=10)==0
   print(f'Browser {width}px: local and SSH missing-grant guidance and read-only recovery passed.')
  stage='reviewed edit and stale refusal'
- for p in (local,remote):p.write_text(p.read_text().replace('edit = false','edit = true'))
+ for p in (local,remote):
+  p.write_text(f"id='{p.stem}'\n");grant(p,edit=True)
  def cli(node,*args,check=True):return run(manager,'product-settings',base,node,'messaging',*args,check=check)
  observed=json.loads(inspect('remote').stdout); field=next(f for f in observed['snapshot']['fields'] if f['id'].endswith(':rateLimitSeconds'))
  old=field['value']['value']; new=old+1 if old<field['constraint']['max'] else old-1

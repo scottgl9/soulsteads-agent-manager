@@ -17,35 +17,16 @@ In the console, choose the machine and product, inspect, edit values, review the
 
 ## Prepare a Messaging settings grant on the owning host
 
-If Messaging inspection is unavailable, first check the selected machine's
-connection and Vault approval. A host that has not enrolled Messaging settings
-also needs the existing product-settings grant. On that machine's own terminal,
-use its Manager helper, node ID, existing private node policy and the actual
-Workspace configuration file. For the standard prepared Workspace, that file
-is `workspace.json` in the Workspace directory:
+If Messaging inspection is unavailable, check the machine connection and Vault approval. On the owning host, preview a grant using its Manager helper, node ID, private node policy and Workspace configuration file:
 
 ```sh
-soulsteads-agent-manager check-policy MACHINE /absolute/private/node.toml \
-  --messaging-settings-example "/absolute/private/workspace/workspace.json"
+soulsteads-agent-manager grant-messaging-settings MACHINE /absolute/private/node.toml \
+  /absolute/private/workspace/workspace.json
 ```
 
-The check verifies that the policy and Workspace file are private physical
-files, lists the supported Messaging field labels, and prints a copyable
-`[product_config.messaging]` example with `inspect = true` and `edit = false`.
-It does not show field values or credentials, write a policy, or grant access.
-The output includes the host path and agent labels, so share it only as you
-would share that local information. If Messaging is already enrolled, inspect
-the existing grant instead of adding a duplicate.
+The preview lists the machine, file and supported field names; it does not show values or credentials and changes no files. By default it grants inspection only. Add `--edit` to the preview only if the host owner also permits reviewed edits. Review the printed permissions and paths, then run the exact confirmation command printed by the preview on that host. The confirmation binds the selected machine, files, their revisions and the requested permission. If either file changes, preview again. Manager atomically writes only the reviewed grant and verifies the resulting policy; it does not grant shell or service control.
 
-Add the reviewed example to a private staged copy of the host's policy,
-preserving its other entries. Set `edit = true` in that copy only if the host
-owner permits reviewed changes. Run `check-policy MACHINE STAGED_POLICY` on
-the host, review the staged file, and activate it using the existing host-owner
-procedure. Select that machine and Messaging in **Product settings**, then
-inspect again. The CLI sequence below can inspect, preview and apply the same
-fields. If the file changes after a preview, inspect and review again; do not
-replay the old review. For SSH machines, run the example command on the remote
-host itself: the browser never selects or sends its configuration path.
+Select that machine and Messaging in **Product settings**, then inspect again. The host helper reads its policy for each request. For an SSH machine, perform the preview and confirmation on the remote host itself: the browser never selects or sends its configuration path. The older `check-policy --messaging-settings-example` remains available for a read-only example.
 
 The CLI uses the same protocol. Save a JSON array of typed changes in an owner-private file, then use `product-settings ROOT NODE PRODUCT inspect`, `preview REVISION CHANGES_FILE`, and `apply REVIEW CHANGES_FILE`. Apply requires the exact review and changes. `product-settings-audit ROOT` reads the audit. Vault-backed SSH requires the unlocked web console.
 

@@ -19,8 +19,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[path = "../vendor/soulsteads-platform/systemd_literal.rs"]
-mod platform_systemd_literal;
+use crate::user_service::systemd_literal as platform_systemd_literal;
 
 mod upgrade;
 use upgrade::{backup_verified, inspect_previous, stopped_service, upgrade};

@@ -34,7 +34,7 @@ let stage = 'browser startup';
       await button('Inspect').click();
       assert.equal((await observed).ok(),false);
       await page.getByText(/Settings are unavailable/).waitFor();
-      await page.getByText(/check-policy with --messaging-settings-example/).waitFor();
+      await page.getByText(/preview and confirm a narrow Messaging settings grant/).waitFor();
       await page.getByRole('link',{name:'Prepare a Messaging settings grant on the owning host'}).waitFor();
       assert.equal((await page.locator('body').innerText()).includes('DO_NOT_SHOW_PRIVATE'),false);
       assert.equal((await page.locator('body').innerText()).includes('Workspace "quoted"'),false);

@@ -40,6 +40,7 @@ mod messaging_settings;
 mod manager_app;
 mod manager_service;
 mod messaging_artifact;
+mod messaging_grant;
 mod native_candidate;
 mod node;
 mod owner;
@@ -114,6 +115,18 @@ enum Command {
     #[cfg(feature = "activation-fixture")]
     #[command(hide = true)]
     ActivationFixturePath,
+    /// Preview or explicitly apply a narrow host-local Messaging settings grant.
+    GrantMessagingSettings {
+        node: String,
+        policy: PathBuf,
+        settings: PathBuf,
+        /// Also permit reviewed changes; by default only inspection is granted.
+        #[arg(long)]
+        edit: bool,
+        /// Apply the exact review token printed by the preview.
+        #[arg(long)]
+        confirm: Option<String>,
+    },
     /// Inspect and review host-granted product settings.
     ProductSettings {
         root: PathBuf,
@@ -356,6 +369,15 @@ async fn main() -> Result<()> {
         Command::Service { action } => manager_service::run(action)?,
         #[cfg(feature = "activation-fixture")]
         Command::ActivationFixturePath => println!("{}", node::systemctl_program()),
+        Command::GrantMessagingSettings {
+            node,
+            policy,
+            settings,
+            edit,
+            confirm,
+        } => {
+            messaging_grant::run(&node, &policy, &settings, edit, confirm.as_deref())?;
+        }
         Command::ProductSettingsAudit { root } => {
             println!(
                 "{}",
