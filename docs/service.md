@@ -17,6 +17,9 @@ The standalone installer downloads a pinned **v0.2.0 executable**. The installed
 
 ## First install
 
+Run the optional `bash install.sh` commands from a checkout of this
+repository. The standard installer needs no extra arguments.
+
 ### Before you begin
 
 - Run the installer as your own user, without `sudo`.

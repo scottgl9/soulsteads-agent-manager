@@ -59,40 +59,20 @@ Open an agent to see its registered resources grouped by machine. This example s
 
 Install the latest stable official release, verify its published checksums, and start a private local web console. Run this as your own user. [Inspect the installer](install.sh) · [System requirements](docs/service.md#first-install)
 
-**Linux compatibility**
-
-- **Tested:** Debian 13 and Arch Linux (x86-64), installing stable v0.2.0 with `--cli-only`.
-- **Requirements:** glibc 2.39 or newer, Bash, curl, tar and checksum tools. Ubuntu 24.04+ and Debian 13 meet this glibc requirement; no DEB or package manager needed. Full setup also needs OpenSSL and a systemd user session. The prebuilt archive targets glibc, not Alpine’s musl.
-- **Omarchy:** Its Arch base should work with these requirements; desktop and systemd user-service behavior have not been directly tested.
-
 ```bash
 curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh | bash
 ```
 
-Rerun the same command to update the existing CLI in `~/.soulsteads/bin` without recreating your private configuration. Only a matching running Linux user service is restarted; a stopped service stays stopped.
+Press Enter to start the user service when prompted, or choose **n** for
+foreground mode. Open the private setup link to create a username and
+password. You can also [set up the owner from a terminal](docs/service.md#create-your-first-owner).
+For older versions, see [first sign-in](docs/service.md#first-sign-in).
 
-To select an exact released version or build official main, see [installation modes](docs/service.md#choose-what-to-install).
-
-To install an explicitly selected prerelease before all platforms are published, use `--version vX.Y.Z` with `jq` installed. The selected archive must be available and checksum-verified; the default stable installer still requires a complete release.
-
-Open the printed address in a browser on the same machine and follow the prompt you see:
-
-- **Username and password (v0.3.0 and supporting builds):** open the private setup launcher printed by the installer to create your first owner account. On SSH or without a local browser, [create the owner in a private host terminal](docs/service.md#create-your-first-owner), then sign in normally. No manually entered enrollment code is needed for either path.
-- **Access key:** Use the private key at the path printed by the installer. Keep it private. This is the prompt on a fresh install of release v0.2.0.
-- **Optional one-time enrollment code:** If you explicitly choose code-based setup, on the Manager host, run the command printed by the installer. In the browser, enter the code, create your owner login, and sign in with your username and password. Save the password in a password manager: password reset and rotation are not yet provided for this login.
-- **Private setup key:** If an older installation shows this prompt, follow the [first sign-in guide](docs/service.md#first-sign-in) to set up your account.
-
-See [first sign-in and remote access](docs/service.md#first-sign-in) for more details.
+Run the same command to upgrade. Your configuration stays in place.
 
 **First success:** sign in, open **Machines**, and look for **local** with its **console** resource. This confirms the console is running, not that an agent is enrolled or ready.
 
 For a local console in a container or without a desktop or systemd user session, [prepare Manager and start it in the foreground](docs/service.md#if-the-service-installer-cannot-start).
-
-**Install the CLI only** without a checkout or compiler. The latest stable official release may differ from the version pinned by Homebrew.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh | bash -s -- --cli-only
-```
 
 Follow the printed PATH instructions if needed. Or install with Homebrew:
 
