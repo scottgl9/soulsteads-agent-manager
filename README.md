@@ -17,6 +17,8 @@ Agent Manager gives your team a self-hosted web console for Hermes, OpenClaw and
 
 **[Get started](#quickstart) · [Before you start](#before-you-start) · [See the inventory](#see-agent-manager-in-action) · [All guides](docs/guide.md)**
 
+[Build and test the container image](docs/container-image.md)
+
 ## See Agent Manager in action
 
 In **Overview**, inspect a missing Model Router path. Then open **Agents** and select `release-notes` to see its registered resources by machine.

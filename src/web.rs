@@ -1147,15 +1147,35 @@ async fn owner_login(
     let root = app.paths.state().to_path_buf();
     let valid = tokio::task::spawn_blocking(move || {
         let _keep_slot = slot;
-        owner::verify(&root, &credentials.username, &credentials.password)
+        owner::verify_binding(&root, &credentials.username, &credentials.password)
     })
     .await
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
-    if !valid {
+    let binding = valid.ok_or(Code::UNAUTHORIZED)?;
+    issue_session(&app, &headers, owner::Setup::Account, Some(binding))
+}
+
+async fn owner_change(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(change): Json<owner::AccountChange>,
+) -> Result<Json<Value>, Code> {
+    let desktop = desktop::request(&app, &headers, "POST")?;
+    let token = desktop::credential(&headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
+    if !session_active(&app, &token, owner::Setup::Account) {
         return Err(Code::UNAUTHORIZED);
     }
-    issue_session(&app, &headers, owner::Setup::Account)
+    let slot = owner_auth_slot(&app, true)?;
+    let root = app.paths.state().to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let _keep_slot = slot;
+        owner::change_account(&root, &change)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+    .map_err(|_| Code::BAD_REQUEST)?;
+    Ok(Json(json!({"changed": true})))
 }
 
 async fn legacy_login(
@@ -1170,13 +1190,14 @@ async fn legacy_login(
     {
         return Err(Code::CONFLICT);
     }
-    issue_session(&app, &headers, owner::Setup::Legacy)
+    issue_session(&app, &headers, owner::Setup::Legacy, None)
 }
 
 fn issue_session(
     app: &App,
     headers: &axum::http::HeaderMap,
     mode: owner::Setup,
+    binding: Option<[u8; 32]>,
 ) -> Result<Response, Code> {
     let desktop = desktop::request(app, headers, "POST")?;
     let transport = if desktop.is_some() {
@@ -1188,7 +1209,7 @@ fn issue_session(
         .owner_sessions
         .lock()
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
-        .issue(mode, transport);
+        .issue_bound(mode, transport, binding);
     if let Some(request) = desktop {
         let (binding, cookie) = request
             .issue(&session.token, owner::TTL)
@@ -1199,9 +1220,16 @@ fn issue_session(
 }
 
 fn session_active(app: &App, token: &owner::Session, mode: owner::Setup) -> bool {
-    app.owner_sessions
-        .lock()
-        .is_ok_and(|sessions| sessions.active(token, mode))
+    app.owner_sessions.lock().is_ok_and(|sessions| {
+        let binding = match mode {
+            owner::Setup::Account => match owner::binding(app.paths.state()) {
+                Ok(Some(binding)) => Some(binding),
+                _ => return false,
+            },
+            _ => None,
+        };
+        sessions.active_bound(token, mode, binding)
+    })
 }
 
 async fn owner_logout(
@@ -1899,6 +1927,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner", get(owner_status))
         .route("/api/owner/setup", post(owner_setup))
         .route("/api/owner/login", post(owner_login))
+        .route("/api/owner/change", post(owner_change))
         .route("/api/owner/legacy-login", post(legacy_login))
         .route("/api/owner/logout", post(owner_logout))
         .layer(DefaultBodyLimit::max(4096));
