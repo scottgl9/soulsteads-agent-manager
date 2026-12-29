@@ -272,6 +272,21 @@ pub(crate) fn setup_account(root: &Path, credentials: &Credentials) -> Result<Op
     setup_account_locked(root, credentials)
 }
 
+pub(crate) fn setup_account_from_input(root: &Path, credentials: &Credentials) -> Result<()> {
+    let password = credentials.password.as_deref().filter(|_| !credentials.generate)
+        .ok_or_else(|| anyhow::anyhow!("supply a username and password"))?;
+    let _lock = enrollment_lock(root)?;
+    if account(root)?.is_some() {
+        ensure!(
+            verify(root, &credentials.username, password)?,
+            "saved owner credentials differ"
+        );
+    } else {
+        setup_account_locked(root, credentials)?;
+    }
+    Ok(())
+}
+
 fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option<String>> {
     private_root(root)?;
     ensure!(account(root)?.is_none(), "owner account already exists");
@@ -410,7 +425,11 @@ mod tests {
         assert!(matches!(setup(root.path()).unwrap(), Setup::Legacy));
         assert!(setup_account(root.path(), &first).unwrap().is_none());
         assert!(matches!(setup(root.path()).unwrap(), Setup::Account));
+        let saved = fs::read(root.path().join(ACCOUNT)).unwrap();
+        setup_account_from_input(root.path(), &first).unwrap();
+        assert!(setup_account_from_input(root.path(), &second).is_err());
         assert!(setup_account(root.path(), &second).is_err());
+        assert_eq!(fs::read(root.path().join(ACCOUNT)).unwrap(), saved);
         assert!(verify(root.path(), "operator", first.password.as_deref().unwrap()).unwrap());
         assert_eq!(
             root.path().join(ACCOUNT).metadata().unwrap().mode() & 0o777,

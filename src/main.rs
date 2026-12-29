@@ -288,6 +288,8 @@ enum Command {
         #[arg(long)]
         generate: bool,
     },
+    /// Create or verify the first owner using a private JSON object on stdin.
+    AccountSetupStdin { root: PathBuf },
     /// Print a settings document and its revision as JSON (fleet or node:MACHINE).
     SettingsShow { root: PathBuf, name: String },
     /// Replace settings from a UTF-8 file after validation and revision check.
@@ -897,6 +899,17 @@ async fn main() -> Result<()> {
             if let Some(fresh) = fresh {
                 println!("Save this generated password now; it will not be shown again: {fresh}");
             }
+        }
+        Command::AccountSetupStdin { root } => {
+            use std::io::IsTerminal;
+            ensure!(!std::io::stdin().is_terminal(), "use private non-terminal input");
+            let mut input = Vec::new();
+            std::io::stdin().take(8193).read_to_end(&mut input)?;
+            ensure!(input.len() <= 8192, "invalid owner credentials");
+            let credentials = serde_json::from_slice(&input)
+                .map_err(|_| anyhow::anyhow!("invalid owner credentials"))?;
+            owner::setup_account_from_input(&root, &credentials)?;
+            println!("Owner account ready.");
         }
         Command::SettingsShow { root, name } => {
             let paths = paths::ManagerPaths::user(&root.canonicalize()?);
