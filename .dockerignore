@@ -1,0 +1,21 @@
+# Send only the source and notices used by this image.
+**
+!LICENSE
+!NOTICE
+!Cargo.toml
+!Cargo.lock
+!src/**
+!vendor/soulsteads-platform/*.rs
+!vendor/soulsteads-platform/theme.css
+!vendor/soulsteads-platform/config-storage.css
+!vendor/soulsteads-platform/config-storage.js
+!web/**
+!install.sh
+!licenses/**
+
+**/.env
+**/.env.*
+**/*.key
+**/*.pem
+**/__pycache__
+**/*.pyc
