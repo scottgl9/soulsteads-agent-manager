@@ -14,6 +14,8 @@ run() {
 run --entrypoint sh "$image" -ec '
     test "$(id -u)" = 10001 && test -w /data && test -r /usr/share/doc/soulsteads-agent-manager/NOTICE
 '
+help=$(run "$image")
+printf '%s\n' "$help" | grep -F 'Start a loopback-only management console' >/dev/null
 run "$image" --version
 run --entrypoint bash "$image" /usr/local/share/soulsteads-manager/install.sh \
   --binary /usr/local/bin/soulsteads-agent-manager --prepare --require-setup-code
@@ -25,5 +27,9 @@ run --entrypoint sh "$image" -ec '
     soulsteads-agent-manager serve "$root" --port 7810 &
     listener=$!
     trap "kill $listener 2>/dev/null || true" EXIT
-    curl --retry 8 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:7810/ -o /dev/null
+    page=$(curl --max-time 5 --retry 8 --retry-delay 1 --retry-connrefused -fsS http://127.0.0.1:7810/)
+    printf "%s\n" "$page" | grep -F "<h1>Agent Manager</h1>" >/dev/null
+    owner=$(curl --max-time 5 -fsS http://127.0.0.1:7810/api/owner)
+    printf "%s\n" "$owner" | grep -F "\"mode\":\"enrollment\"" >/dev/null
+    test "$(curl --max-time 5 -sS -o /dev/null -w "%{http_code}" http://127.0.0.1:7810/api/fleet)" = 401
 '
