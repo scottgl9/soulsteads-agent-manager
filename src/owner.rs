@@ -273,7 +273,10 @@ pub(crate) fn setup_account(root: &Path, credentials: &Credentials) -> Result<Op
 }
 
 pub(crate) fn setup_account_from_input(root: &Path, credentials: &Credentials) -> Result<()> {
-    let password = credentials.password.as_deref().filter(|_| !credentials.generate)
+    let password = credentials
+        .password
+        .as_deref()
+        .filter(|_| !credentials.generate)
         .ok_or_else(|| anyhow::anyhow!("supply a username and password"))?;
     let _lock = enrollment_lock(root)?;
     if account(root)?.is_some() {
@@ -330,19 +333,88 @@ fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option
     Ok(generated)
 }
 
-pub(crate) fn verify(root: &Path, username: &str, password: &str) -> Result<bool> {
-    let Some(account) = account(root)? else {
-        return Ok(false);
-    };
-    if password.len() > 512 || username.len() > 48 {
+fn account_binding(account: &Account) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update((account.username.len() as u64).to_be_bytes());
+    digest.update(account.username.as_bytes());
+    digest.update(account.hash.as_bytes());
+    digest.finalize().into()
+}
+
+pub(crate) fn binding(root: &Path) -> Result<Option<[u8; 32]>> {
+    Ok(account(root)?.as_ref().map(account_binding))
+}
+
+fn password_matches(account: &Account, password: &str) -> Result<bool> {
+    if password.len() > 512 {
         return Ok(false);
     }
     let hash = PasswordHash::new(&account.hash)
         .map_err(|_| anyhow::anyhow!("invalid owner password hash"))?;
-    let valid_password = Argon2::default()
+    Ok(Argon2::default()
         .verify_password(password.as_bytes(), &hash)
-        .is_ok();
-    Ok(valid_password && bool::from(username.as_bytes().ct_eq(account.username.as_bytes())))
+        .is_ok())
+}
+
+pub(crate) fn verify_binding(
+    root: &Path,
+    username: &str,
+    password: &str,
+) -> Result<Option<[u8; 32]>> {
+    let Some(account) = account(root)? else {
+        return Ok(None);
+    };
+    if username.len() > 48 {
+        return Ok(None);
+    }
+    let matches = password_matches(&account, password)?
+        && bool::from(username.as_bytes().ct_eq(account.username.as_bytes()));
+    Ok(matches.then(|| account_binding(&account)))
+}
+
+pub(crate) fn verify(root: &Path, username: &str, password: &str) -> Result<bool> {
+    Ok(verify_binding(root, username, password)?.is_some())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AccountChange {
+    pub current_password: String,
+    pub username: String,
+    pub new_password: String,
+}
+
+pub(crate) fn change_account(root: &Path, change: &AccountChange) -> Result<()> {
+    ensure!(valid_username(&change.username), "invalid username");
+    ensure!(
+        valid_password(&change.new_password),
+        "password must be at least 15 characters and at most 512 bytes"
+    );
+    let _lock = enrollment_lock(root)?;
+    let old = account(root)?.ok_or_else(|| anyhow::anyhow!("owner account is unavailable"))?;
+    ensure!(
+        password_matches(&old, &change.current_password)?,
+        "current password is incorrect"
+    );
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
+        .map_err(|_| anyhow::anyhow!("could not generate password salt"))?;
+    let hash = Argon2::default()
+        .hash_password(change.new_password.as_bytes(), &salt)
+        .map_err(|_| anyhow::anyhow!("password hashing failed"))?
+        .to_string();
+    let updated = Account {
+        username: change.username.clone(),
+        hash,
+    };
+    let mut temp = tempfile::Builder::new()
+        .prefix(".owner-account-")
+        .tempfile_in(root)?;
+    temp.write_all(&serde_json::to_vec(&updated)?)?;
+    temp.as_file().sync_all()?;
+    temp.persist(root.join(ACCOUNT))
+        .map_err(|_| anyhow::anyhow!("could not update owner account"))?;
+    fs::File::open(root)?.sync_all()?;
+    Ok(())
 }
 
 // Bind the transport at issuance so a desktop cookie cannot double as a
@@ -360,18 +432,27 @@ pub(crate) struct Session {
 }
 
 #[derive(Default)]
-pub(crate) struct Sessions(std::collections::HashMap<Session, (Instant, Setup)>);
+pub(crate) struct Sessions(std::collections::HashMap<Session, (Instant, Setup, Option<[u8; 32]>)>);
 
 impl Sessions {
+    #[cfg(test)]
     pub(crate) fn issue(&mut self, mode: Setup, transport: Transport) -> Session {
+        self.issue_bound(mode, transport, None)
+    }
+    pub(crate) fn issue_bound(
+        &mut self,
+        mode: Setup,
+        transport: Transport,
+        binding: Option<[u8; 32]>,
+    ) -> Session {
         debug_assert!(matches!(mode, Setup::Account | Setup::Legacy));
         let now = Instant::now();
-        self.0.retain(|_, (expiry, _)| *expiry > now);
+        self.0.retain(|_, (expiry, _, _)| *expiry > now);
         if self.0.len() >= 32
             && let Some(oldest) = self
                 .0
                 .iter()
-                .min_by_key(|(_, (expiry, _))| *expiry)
+                .min_by_key(|(_, (expiry, _, _))| *expiry)
                 .map(|(key, _)| key.clone())
         {
             self.0.remove(&oldest);
@@ -382,13 +463,26 @@ impl Sessions {
             Uuid::new_v4().simple()
         );
         let session = Session { token, transport };
-        self.0.insert(session.clone(), (now + TTL, mode));
+        self.0.insert(session.clone(), (now + TTL, mode, binding));
         session
     }
+    #[cfg(test)]
     pub(crate) fn active(&self, token: &Session, mode: Setup) -> bool {
+        self.0.get(token).is_some_and(|(expiry, issued_mode, _)| {
+            *issued_mode == mode && *expiry > Instant::now()
+        })
+    }
+    pub(crate) fn active_bound(
+        &self,
+        token: &Session,
+        mode: Setup,
+        binding: Option<[u8; 32]>,
+    ) -> bool {
         self.0
             .get(token)
-            .is_some_and(|(expiry, issued_mode)| *issued_mode == mode && *expiry > Instant::now())
+            .is_some_and(|(expiry, issued_mode, issued_binding)| {
+                *issued_mode == mode && *issued_binding == binding && *expiry > Instant::now()
+            })
     }
     pub(crate) fn revoke(&mut self, token: &Session) {
         self.0.remove(token);
@@ -406,6 +500,96 @@ pub(crate) fn private_test_directory() -> std::io::Result<tempfile::TempDir> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn owner_change_requires_current_password_and_invalidates_old_bindings() {
+        let root = private_test_directory().unwrap();
+        let first = Credentials {
+            username: "first".into(),
+            password: Some("first synthetic password".into()),
+            generate: false,
+        };
+        setup_account(root.path(), &first).unwrap();
+        let old = verify_binding(root.path(), "first", "first synthetic password")
+            .unwrap()
+            .unwrap();
+        let mut sessions = Sessions::default();
+        let session = sessions.issue_bound(Setup::Account, Transport::Browser, Some(old));
+        let saved = fs::read(root.path().join(ACCOUNT)).unwrap();
+        let mut change = AccountChange {
+            current_password: "wrong password".into(),
+            username: "second".into(),
+            new_password: "second synthetic password".into(),
+        };
+        assert!(change_account(root.path(), &change).is_err());
+        assert_eq!(fs::read(root.path().join(ACCOUNT)).unwrap(), saved);
+        change.current_password = "first synthetic password".into();
+        change.username = "invalid name".into();
+        assert!(change_account(root.path(), &change).is_err());
+        assert_eq!(fs::read(root.path().join(ACCOUNT)).unwrap(), saved);
+        change.username = "second".into();
+        change_account(root.path(), &change).unwrap();
+        assert!(!verify(root.path(), "first", "first synthetic password").unwrap());
+        assert!(verify(root.path(), "second", "second synthetic password").unwrap());
+        let record = fs::read(root.path().join(ACCOUNT)).unwrap();
+        assert!(
+            !record
+                .windows(b"second synthetic password".len())
+                .any(|part| part == b"second synthetic password")
+        );
+        assert!(!sessions.active_bound(&session, Setup::Account, binding(root.path()).unwrap()));
+        // A login that verified the old record before rotation cannot issue a usable session afterward.
+        let raced = sessions.issue_bound(Setup::Account, Transport::Browser, Some(old));
+        assert!(!sessions.active_bound(&raced, Setup::Account, binding(root.path()).unwrap()));
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(root.path().join(ACCOUNT))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn concurrent_changes_cannot_both_use_the_same_current_password() {
+        let root = private_test_directory().unwrap();
+        setup_account(
+            root.path(),
+            &Credentials {
+                username: "owner".into(),
+                password: Some("a synthetic original password".into()),
+                generate: false,
+            },
+        )
+        .unwrap();
+        let threads: Vec<_> = ["first", "second"]
+            .into_iter()
+            .map(|username| {
+                let path = root.path().to_path_buf();
+                std::thread::spawn(move || {
+                    change_account(
+                        &path,
+                        &AccountChange {
+                            current_password: "a synthetic original password".into(),
+                            username: username.into(),
+                            new_password: format!("replacement password for {username}"),
+                        },
+                    )
+                    .is_ok()
+                })
+            })
+            .collect();
+        assert_eq!(
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .filter(|success| *success)
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn owner_record_is_created_once_and_preserves_the_first_account() {
