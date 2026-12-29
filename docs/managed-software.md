@@ -13,12 +13,13 @@ Start by choosing a task below. Package installation, configuration, service sta
 | Install a staged native release | Review and confirm a pinned Linux archive on a local host. Workboard also supports an explicitly enrolled SSH host. Package only; configuration and service startup are separate. |
 | Switch an enrolled Messaging service | [Review and confirm](#activate-a-staged-messaging-version-over-ssh) the pinned Linux x86-64 v0.6.0 or v0.7.0 executable for one separately granted user service. |
 | Install Skillstore | Open the managed native Linux installer. The host owner must approve and stage the exact supported artifact; Manager previews the install before confirming it. This is not a general installer for the stable Python package. |
+| Set up standalone Hindsight | Follow the [Linux host-owner workflow](hindsight.md#install-a-managed-linux-user-service) for offline installation, local configuration, and user-service controls. The browser does not install or manage the database. |
 | Upgrade a managed native Skillstore installation | [Review both executable digests](operations.md#upgrade-a-managed-native-skillstore-installation) on the selected Linux machine, then confirm while the exact user service is stopped. Manager keeps a private copy of the previous executable and preserves the registry and unit. The service stays stopped. |
 | Upgrade any other product | Use the product’s own package tools and upgrade instructions. The catalog does not execute or automate the upgrade. |
 
 ### Understand the catalog
 
-The catalog works without contacting GitHub in the background. It includes snapshots of twelve stable products and a separate Skillstore Rust preview.
+The catalog works without contacting GitHub in the background. It includes snapshots of Soulsteads releases, a separate Skillstore Rust preview, and upstream Hindsight.
 
 - ACP and Chat Connector are release references.
 - Agent Computer has local binary installation controls, not service enrollment.
@@ -306,11 +307,10 @@ ROUTER='/absolute/receipt/install_directory/soulsteads-router'
 Expect `soulsteads-router 0.4.0`. If this differs or the file is unavailable,
 return to Software and check the matching receipt. Do not use a different
 binary from PATH. [Review the v0.4.0 setup script](https://github.com/soulsteads/soulsteads-model-router/blob/v0.4.0/install.sh),
-then, with Bash and Python 3 installed, use that tagged script and your
+save it as `router-setup.sh`, then use Bash and Python 3 with your
 absolute binary path. Use a new state directory with an existing parent:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/soulsteads/soulsteads-model-router/v0.4.0/install.sh -o router-setup.sh
 bash router-setup.sh --binary "$ROUTER" --upstream http://127.0.0.1:8000/v1 \
   --model YOUR_MODEL_ID --context 8192 --state "$HOME/router-first-run"
 ```
