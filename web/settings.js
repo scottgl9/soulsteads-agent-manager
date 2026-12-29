@@ -1,6 +1,6 @@
 "use strict";
 window.ManagerSettings = (() => {
-  function render(out, { api, el, text, box, btn, openProductSettings }) {
+  function render(out, { api, el, text, box, btn, openProductSettings, accountChanged }) {
     const card = box("card settings-advanced");
     const intro = text("Edit the console inventory or a local machine policy. Remote machine policies remain on their owning machines. Keep these files private; do not put passwords in them.");
     const label = el("label", "Settings document");
@@ -86,6 +86,49 @@ window.ManagerSettings = (() => {
       finally { review.disabled = false; }
     });
     portCard.append(el("h2", "Listener port"), text("Prepare a host-side change to the console address. Manager will not change or restart your service automatically."), portLabel, review, plan);
+    const account = box("card");
+    const accountForm = el("form");
+    const accountStatus = el("p");
+    accountStatus.setAttribute("role", "status");
+    function field(labelText, type, autocomplete) {
+      const label = el("label", labelText);
+      const input = el("input");
+      input.type = type; input.autocomplete = autocomplete; input.required = true;
+      input.maxLength = type === "password" ? 512 : 48;
+      label.append(input);
+      accountForm.append(label);
+      return input;
+    }
+    const username = field("New username", "text", "username");
+    const currentPassword = field("Current password", "password", "current-password");
+    const newPassword = field("New password", "password", "new-password");
+    const repeatPassword = field("Repeat new password", "password", "new-password");
+    const updateAccount = el("button", "Change owner account");
+    updateAccount.type = "submit";
+    accountForm.append(updateAccount, accountStatus);
+    accountForm.onsubmit = async event => {
+      event.preventDefault();
+      if (newPassword.value !== repeatPassword.value) {
+        accountStatus.textContent = "New passwords do not match.";
+        return;
+      }
+      updateAccount.disabled = true;
+      accountStatus.textContent = "Updating owner account…";
+      try {
+        await api("owner/change", { username: username.value,
+          current_password: currentPassword.value, new_password: newPassword.value });
+        accountForm.reset();
+        accountChanged();
+      } catch {
+        accountStatus.textContent = "Could not confirm the change. Check the details, or try signing in with the new credentials.";
+      } finally {
+        currentPassword.value = newPassword.value = repeatPassword.value = "";
+        updateAccount.disabled = false;
+      }
+    };
+    account.append(el("h2", "Owner account"),
+      text("Change your username and password. All sessions will need to sign in again."), accountForm);
+    out.append(account);
     out.append(box("card", el("h2", "Product and service settings"),
       text("To inspect or change settings for an enrolled product, open Product settings. Host approval is required for product settings."),
       btn("Open product settings", openProductSettings)));
