@@ -5,8 +5,9 @@ mod hermes_skillstore_plugin;
 mod product_config;
 mod product_storage;
 mod skillstore_backup;
+mod storage;
 use crate::{
-    disk::{MachineReport, Sample, Store as StorageStore},
+    disk::Store as StorageStore,
     messaging_artifact::NativeProduct,
     node::{
         Request as NodeRequest,
@@ -1516,85 +1517,6 @@ async fn inventory(
     }
     Ok(Json(out))
 }
-async fn storage_overview(State(app): State<App>) -> Result<Json<Vec<MachineReport>>, Code> {
-    let mut store = app.storage.lock().map_err(storage_error)?;
-    app.fleet
-        .machine
-        .iter()
-        .map(|machine| store.report(machine))
-        .collect::<Result<_>>()
-        .map(Json)
-        .map_err(storage_error)
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StorageCheck {}
-
-async fn storage_check(
-    State(app): State<App>,
-    Extension(session): Extension<VaultSession>,
-    axum::extract::Path(node): axum::extract::Path<String>,
-    Json(StorageCheck {}): Json<StorageCheck>,
-) -> Result<Json<MachineReport>, Response> {
-    let (index, machine) = app
-        .fleet
-        .machine
-        .iter()
-        .enumerate()
-        .find(|(_, machine)| machine.id == node)
-        .ok_or_else(|| Code::NOT_FOUND.into_response())?;
-    let access = app.access(session);
-    machine.admit_effect(access).map_err(storage_vault_denial)?;
-    let _machine = app.storage_nodes[index]
-        .try_acquire()
-        .map_err(|_| Code::TOO_MANY_REQUESTS.into_response())?;
-    let _permit = app
-        .storage_checks
-        .try_acquire()
-        .map_err(|_| Code::TOO_MANY_REQUESTS.into_response())?;
-    let reply = match machine.storage(&app.paths, access).await {
-        Ok(reply) => Some(reply),
-        Err(error) => {
-            if let Some(refusal) = error.downcast_ref::<SshRefusal>() {
-                return Err(storage_vault_denial(*refusal));
-            }
-            None
-        }
-    };
-    let unavailable = || Code::INTERNAL_SERVER_ERROR.into_response();
-    let mut store = app.storage.lock().map_err(|_| unavailable())?;
-    store
-        .record(&node, reply, &app.fleet)
-        .map_err(|_| unavailable())?;
-    Ok(Json(store.report(machine).map_err(|_| unavailable())?))
-}
-
-fn storage_vault_denial(refusal: SshRefusal) -> Response {
-    let mut response = vault_ssh_error(refusal).into_response();
-    response.headers_mut().insert(
-        "x-manager-vault-ssh",
-        axum::http::HeaderValue::from_static("unavailable"),
-    );
-    response
-}
-
-async fn storage_history(
-    State(app): State<App>,
-    axum::extract::Path((node, volume)): axum::extract::Path<(String, String)>,
-) -> Result<Json<Vec<Sample>>, Code> {
-    if !app.fleet.machine.iter().any(|machine| machine.id == node) || !crate::node::valid(&volume) {
-        return Err(Code::NOT_FOUND);
-    }
-    app.storage
-        .lock()
-        .map_err(storage_error)?
-        .history(&node, &volume)
-        .map_err(storage_error)?
-        .map(Json)
-        .ok_or(Code::NOT_FOUND)
-}
-
 async fn list_hermes_plugins(
     State(app): State<App>,
     Extension(session): Extension<VaultSession>,
@@ -2146,9 +2068,9 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))
         .route("/api/fleet", get(inventory))
-        .route("/api/storage", get(storage_overview))
-        .route("/api/storage/{node}", axum::routing::post(storage_check))
-        .route("/api/storage/{node}/{volume}/history", get(storage_history))
+        .route("/api/storage", get(storage::overview))
+        .route("/api/storage/{node}", axum::routing::post(storage::check))
+        .route("/api/storage/{node}/{volume}/history", get(storage::history))
         .route("/api/hermes/{node}", get(discover_hermes))
         .route(
             "/api/hermes-plugins/{node}/{resource}",
