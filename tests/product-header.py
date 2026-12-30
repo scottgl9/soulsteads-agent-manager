@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Check the real Manager HTML response and unchanged owner/host gates."""
-import http.client, os, pathlib, secrets, subprocess, sys, tempfile, urllib.parse
+import http.client, os, pathlib, secrets, subprocess, tempfile, urllib.parse
 
 binary=pathlib.Path(os.environ['MANAGER_BIN']).resolve(strict=True)
 os.umask(0o077)

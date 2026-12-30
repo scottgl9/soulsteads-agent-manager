@@ -1,7 +1,7 @@
 """Host-owned Messaging grant review and exact approved application."""
-import hashlib,json,os
+import json,os
 from pathlib import Path
-import shlex,shutil,socket,subprocess,sys,tempfile
+import shlex,shutil,socket,subprocess,tempfile
 manager=Path(os.environ.get('MANAGER_BIN','target/debug/soulsteads-agent-manager')).resolve()
 messaging=Path(os.environ.get('MESSAGING_BIN','../soulsteads-agent-messaging/target/debug/soulsteads-messaging')).resolve()
 os.umask(0o077)

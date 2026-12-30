@@ -232,18 +232,15 @@ class CollectorTests(unittest.TestCase):
 
 @unittest.skipUnless((ROOT / ".github/workflows/ci.yml").is_file(), "requires the source checkout workflows")
 class WorkflowDispatchTests(unittest.TestCase):
-    def test_automatic_linux_and_manual_macos(self):
+    def test_manual_native_checks_and_release_packages(self):
         for workflow_name, check_name in (("ci.yml", "Native checks"),
                                           ("installer-smoke.yml", "Homebrew and streamed Bash")):
             workflow = (ROOT / ".github/workflows" / workflow_name).read_text()
-            match = re.search(r"(?m)^        os: \$\{\{ fromJSON\(github\.event_name == 'workflow_dispatch' && '([^']+)' \|\| '([^']+)'\) \}\}$", workflow)
-            self.assertIsNotNone(match)
-            manual, automatic = map(json.loads, match.groups())
-            self.assertEqual(automatic, ["ubuntu-latest"])
-            self.assertEqual(manual, ["ubuntu-latest", "macos-latest"])
+            triggers = workflow.split("\non:\n", 1)[1].split("\npermissions:", 1)[0]
+            self.assertEqual(triggers.strip(), "workflow_dispatch:")
+            self.assertIn("        os: [ubuntu-latest, macos-latest]", workflow)
             self.assertIn(f"name: {check_name} ($" + "{{ matrix.os }})", workflow)
             self.assertIn("runs-on: $" + "{{ matrix.os }}", workflow)
-            self.assertIn("  workflow_dispatch:", workflow)
 
         release = (ROOT / ".github/workflows/release-package.yml").read_text()
         self.assertEqual(release.split("\non:\n", 1)[1].split("\npermissions:\n", 1)[0].strip(), "workflow_dispatch:")

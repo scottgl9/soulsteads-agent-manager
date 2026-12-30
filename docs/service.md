@@ -13,7 +13,11 @@ Use this guide to install the console on your own machine, create its first owne
 | [Package or release archive](packaged-install.md) | Use a particular checksummed artifact. |
 | [Existing or incomplete installation](#existing-or-incomplete-installation) | Preserve a service or state you already have. |
 
-The standalone installer downloads a pinned **v0.2.0 executable**. The installed version uses access-key sign-in. The current installer uses the shared paths below. Service installers bundled in v0.2.0 archives, Debian packages and Homebrew use their release-era paths. Follow the path and sign-in instructions printed by the installer you run.
+The standalone installer selects the latest stable release by default.
+For an older installation, keep the paths and sign-in method printed by
+that installer. The v0.2.0 bundles use a private access key and older
+service paths. See [existing installations](#existing-or-incomplete-installation)
+before upgrading.
 
 ## First install
 
@@ -47,7 +51,7 @@ the official script and run `bash path/to/install.sh`. `--release` remains
 an explicit latest-stable alias. To select an exact numeric published tag:
 
 ```sh
-bash install.sh --version v0.2.0
+bash install.sh --version v0.4.0
 ```
 
 To build the exact official main revision instead:
@@ -153,7 +157,7 @@ Look at the sign-in page and the installer’s printed instructions. Current sou
 | What the page or installer shows | Follow this path |
 | --- | --- |
 | **Private setup launcher** — a new local install on a build with `account-local-setup` | Open the printed `open-setup.html` file on the Manager host; create a username and password, then sign in. |
-| **Access key** — the published v0.2.0 executable, including a fresh install | In a private terminal, locate the key file at the exact printed path and enter its contents in the console. No enrollment or owner-account command exists in this binary. |
+| **Access key** — legacy v0.2.0 installations | In a private terminal, locate the key file at the exact printed path and enter its contents in the console. No enrollment or owner-account command exists in this binary. |
 | **Optional one-time enrollment code** — a build with `account-enrollment` | Use the explicit code flow below only if you chose it. |
 | **Private setup key** — a build with the earlier owner setup flow | Follow the printed key/owner instructions, or use `account-setup` if that build provides it. |
 | **Username and password** — a build with an enrolled owner | Sign in with your existing account. |
@@ -237,7 +241,7 @@ The installer checks a stable process ID, the sign-in page and rejection of unau
 
 ### Where files live
 
-The **current-main installer** uses these locations for new user services, even if it downloads the published v0.2.0 executable:
+The [current installer](../install.sh) uses these locations for new user services.
 
 | Item | Location |
 | --- | --- |

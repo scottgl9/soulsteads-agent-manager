@@ -4,7 +4,7 @@
 A fixture-only build selects the shim at compile time. It starts disposable
 Messaging processes and never connects to the owner's systemd user manager.
 """
-import hashlib, json, os, pathlib, pwd, secrets, shlex, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time
+import hashlib, json, os, pathlib, pwd, secrets, shutil, signal, socket, subprocess, sys, tarfile, tempfile, time
 
 manager = pathlib.Path(os.environ['MANAGER_BIN']).resolve(strict=True)
 archives = {version:pathlib.Path(os.environ[var]).resolve(strict=True) for version,var in [('v0.6.0','MESSAGING_OLD_ARCHIVE'),('v0.7.0','MESSAGING_ARCHIVE')]}
