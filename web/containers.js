@@ -15,6 +15,8 @@ function containerView(root, hooks) {
   };
   const effects = {
     start: "Docker will start this container.",
+    pause: "Docker will suspend all processes in this container. Connections may time out.",
+    unpause: "Docker will resume all processes in this container.",
     stop: "Docker will stop this container using its configured stop settings.",
     restart: "Docker will stop and start this container using its configured stop settings.",
   };
@@ -136,6 +138,7 @@ function containerView(root, hooks) {
   let request = 0;
   let session = 0;
   let aging = "";
+  let checkedAt = 0;
   let announcement = "";
 
   for (const control of [query, group, machine, state, access]) {
@@ -496,7 +499,7 @@ function containerView(root, hooks) {
     return record?.ticket === target.ticket && record.node === target.node && record.id === target.id
       && Number.isSafeInteger(record.time) && /^[a-f0-9]{64}$/.test(record.revision)
       && ["pending", "verified", "refused", "unknown"].includes(record.outcome)
-      && ["container_start", "container_stop", "container_restart"].includes(record.action)
+      && ["container_start", "container_stop", "container_restart", "container_pause", "container_unpause"].includes(record.action)
       && (!target.revision || record.revision === target.revision)
       && (!target.action || record.action === target.action);
   }
@@ -658,6 +661,7 @@ function containerView(root, hooks) {
       if (sequence === request) {
         loading = false;
         loaded = true;
+        checkedAt = performance.now();
         render();
       }
     }
@@ -718,7 +722,12 @@ function containerView(root, hooks) {
       }
       if (open) void refresh();
     },
-    tick() {
+    tick(intervalSeconds) {
+      if (open && loaded && intervalSeconds > 0 && !document.hidden && !loading &&
+          !modal.open && !pending.size && performance.now() - checkedAt >= intervalSeconds * 1000) {
+        void refresh();
+        return;
+      }
       const snapshot = machines.filter(ready).map((entry) => entry.node).join(" ");
       if (snapshot === aging) return;
       aging = snapshot;

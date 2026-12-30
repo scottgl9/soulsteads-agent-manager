@@ -6,6 +6,12 @@ Use **Containers** to inspect Docker inventory on enrolled machines. Start with 
 - Open a container to see its owner, full copyable ID, image ID, health and lifecycle timestamps.
 - Expand **Machine coverage** to see when each engine was checked.
 
+Manager discovers created, running and stopped containers when you open the
+page. Set **Automatic inventory refresh in seconds** in Manager product
+settings to keep the visible list current. Zero disables polling. Automatic
+reads wait for confirmations and pending actions. Use **Refresh** for an
+immediate check. Discovery never grants control over a new ID.
+
 Manager shows up to the latest 200 containers per machine and reports incomplete results. Last known readings are read only.
 
 ## Enroll one engine on an existing machine
@@ -64,11 +70,19 @@ Repeat the staged and active inventory checks for the revised policy. In Contain
 | Observed lifecycle | Available action if granted |
 | --- | --- |
 | Created or exited | Start |
-| Running | Stop or restart |
+| Running | Stop, restart or pause |
+| Paused | Unpause |
 | Other | Read only |
 
  Each confirmation names the owning machine, the current container and its exact ID. Docker uses the container’s configured stop settings. Manager checks the grant, Docker engine and observed state again before dispatch. Docker can resolve an absent ID as a name, so Manager also checks for a name matching the ID before sending the action. Docker checks and lifecycle actions are separate API calls. Coordinate concurrent Docker administration on a managed engine.
 
+Add `"pause"` and `"unpause"` to the selected container’s actions to
+suspend and resume its processes. Upgrade the console and node helper
+before adding these grants. Manager offers these controls only for engines reporting the `systemd` or
+`cgroupfs` driver. The host must also support freezing processes.
+Pausing can cause requests to time out. A verified pause or unpause
+requires the expected state with the original start timestamp.
+
 ### Read the result safely
 
-Activity records one ticket for an admitted request. **Verified by Docker** means the same ID was observed running with a changed start timestamp or exited with a changed finish timestamp. Check the workload separately for readiness. A lost connection, timeout or inconclusive readback can leave the outcome **Unconfirmed**. Check the exact ticket in Activity, refresh the inventory and verify the effect directly on the owning engine. Manager sends each request once and refuses a new ticket for the same unconfirmed action against the same observation.
+Activity records one ticket for an admitted request. For start, restart and stop, **Verified by Docker** means the same ID was observed running with a changed start timestamp or exited with a changed finish timestamp. Check the workload separately for readiness. A lost connection, timeout or inconclusive readback can leave the outcome **Unconfirmed**. Check the exact ticket in Activity, refresh the inventory and verify the effect directly on the owning engine. Manager sends each request once and refuses a new ticket for the same unconfirmed action against the same observation.

@@ -63,6 +63,8 @@ pub(crate) enum Action {
     Start,
     Stop,
     Restart,
+    Pause,
+    Unpause,
 }
 
 impl Action {
@@ -71,6 +73,8 @@ impl Action {
             Self::Start => "container_start",
             Self::Stop => "container_stop",
             Self::Restart => "container_restart",
+            Self::Pause => "container_pause",
+            Self::Unpause => "container_unpause",
         }
     }
 }
@@ -115,7 +119,11 @@ impl State {
         matches!(
             (self, action),
             (Self::Created | Self::Exited, Action::Start)
-                | (Self::Running, Action::Stop | Action::Restart)
+                | (
+                    Self::Running,
+                    Action::Stop | Action::Restart | Action::Pause
+                )
+                | (Self::Paused, Action::Unpause)
         )
     }
 }
@@ -167,6 +175,17 @@ impl Container {
                 self.state == State::Running
                     && self.started_at.is_some()
                     && self.started_at != previous.started_at
+            }
+            Action::Pause | Action::Unpause => {
+                previous.state.allows(action)
+                    && self.started_at.is_some()
+                    && self.started_at == previous.started_at
+                    && self.state
+                        == if action == Action::Pause {
+                            State::Paused
+                        } else {
+                            State::Running
+                        }
             }
             Action::Stop => {
                 self.state == State::Exited
@@ -294,7 +313,7 @@ pub(crate) fn exact_id(s: &str) -> bool {
 }
 
 fn unique_actions(actions: &[Action]) -> bool {
-    actions.len() <= 3 && actions.iter().collect::<HashSet<_>>().len() == actions.len()
+    actions.len() <= 5 && actions.iter().collect::<HashSet<_>>().len() == actions.len()
 }
 
 fn valid_name(s: &str) -> bool {

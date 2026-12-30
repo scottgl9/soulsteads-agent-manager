@@ -232,3 +232,123 @@ test("Refresh reconciles exact pending receipts while preserving scope and termi
     fs.rmSync(scratch, { force: true, recursive: true });
   }
 });
+
+test("automatic discovery refreshes visible inventory and keeps grants scoped", { timeout: 60_000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "manager-discovery-"));
+  const key = randomBytes(32).toString("hex");
+  const write = (name, data) => fs.writeFileSync(path.join(root, name), data, { mode: 0o600 });
+  write("key", key);
+  write("fleet.toml", `[[machine]]\nid="peer"\nlocal="${root}/peer.toml"\n`);
+  write("peer.toml", 'id="peer"\n[[resource]]\nid="manager"\nkind="manager"\nport=7810\n');
+  write("console-preferences.json", JSON.stringify({ version: 1, refresh_seconds: 1 }));
+  const manager = spawn(process.env.MANAGER_BIN, ["serve", root, "--port", "0"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let browser;
+  try {
+    const origin = await consoleUrl(manager);
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: true });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(15_000);
+    let reads = 0;
+    const replacement = "c".repeat(64);
+    await page.route("**/api/containers", async route => {
+      const first = ++reads === 1;
+      await route.fulfill({ json: [{ node: "peer", group: "test", transport: "ssh", report: {
+        status: "ready", partial: false, truncated: false, containers: [{
+          id: first ? id : replacement, revision, name: "worker", state: "exited",
+          image: "worker:test", image_id: "sha256:" + id, created_at: started, health: null,
+          started_at: started, finished_at: started, actions: first ? ["start"] : [],
+        }],
+      } }] });
+    });
+    await signIn(page, origin, key);
+    await nav(page, "Containers");
+    const search = page.getByRole("searchbox", { name: "Search containers" });
+    await search.fill("worker");
+    await page.getByRole("button", { name: "Inspect worker aaaaaaaaaaaa on peer" }).waitFor();
+    await page.getByRole("button", { name: "Inspect worker cccccccccccc on peer" }).waitFor();
+    assert.equal(await search.inputValue(), "worker");
+    assert.equal(await page.locator(".container-list").getByText("Read only").count(), 1);
+    assert.equal(await page.getByRole("button", { name: "Inspect worker aaaaaaaaaaaa on peer" }).count(), 0);
+    await nav(page, "Machines");
+    const stopped = reads;
+    await page.waitForTimeout(5500);
+    assert.equal(reads, stopped);
+  } finally {
+    await browser?.close();
+    manager.kill();
+    if (manager.exitCode === null && manager.signalCode === null) await once(manager, "exit");
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("the web UI verifies pause and unpause on the same Docker instance", { timeout: 60_000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "manager-freezer-"));
+  const socket = path.join(root, "engine.sock");
+  const key = randomBytes(32).toString("hex");
+  let state = "running";
+  const posts = [];
+  const engine = require("node:http").createServer((req, res) => {
+    const pathname = req.url.split("?")[0];
+    if (req.method === "GET") {
+      if (pathname === "/version") return res.end(JSON.stringify({ ApiVersion: "1.44", MinAPIVersion: "1.24" }));
+      if (pathname === "/v1.44/info") return res.end(JSON.stringify({ ID: "test", CgroupDriver: "systemd" }));
+      if (pathname === "/v1.44/containers/json")
+        return res.end(JSON.stringify(req.url.includes("filters=") ? [] : [{ Id: id }]));
+      if (pathname === `/v1.44/containers/${id}/json`) return res.end(JSON.stringify({
+        Id: id, Name: "/worker", Image: "sha256:" + revision, Config: { Image: "worker:test" },
+        State: { Status: state, StartedAt: started, FinishedAt: "0001-01-01T00:00:00Z" }, Created: started,
+      }));
+    }
+    const expected = state === "running" ? "pause" : "unpause";
+    if (req.method === "POST" && req.url === `/v1.44/containers/${id}/${expected}`) {
+      posts.push(expected);
+      state = state === "running" ? "paused" : "running";
+      return res.writeHead(204).end();
+    }
+    res.writeHead(404).end();
+  });
+  engine.listen(socket);
+  await once(engine, "listening");
+  const write = (name, data) => fs.writeFileSync(path.join(root, name), data, { mode: 0o600 });
+  write("key", key);
+  write("fleet.toml", `[[machine]]\nid="local"\nlocal="${root}/local.toml"\n`);
+  write("local.toml", `id="local"
+[docker]
+observe=true
+socket="${socket}"
+[[docker.control]]
+id="${id}"
+actions=["pause","unpause"]
+`);
+  const manager = spawn(process.env.MANAGER_BIN, ["serve", root, "--port", "0"], {
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  let browser;
+  try {
+    const origin = await consoleUrl(manager);
+    browser = await chromium.launch({ executablePath: process.env.CHROMIUM, chromiumSandbox: true });
+    const page = await browser.newPage();
+    page.setDefaultTimeout(10_000);
+    await signIn(page, origin, key);
+    await nav(page, "Containers");
+    const detail = await inspect(page, "local");
+    for (const [action, next] of [["Pause", "Unpause"], ["Unpause", "Pause"]]) {
+      await submit(page, detail, action);
+      await controls(page, next, true);
+      await detail.getByText("Verified by Docker", { exact: true }).waitFor();
+      await detail.getByRole("button", { name: "Check receipt" }).click();
+      await detail.getByText(action + " receipt", { exact: true }).waitFor();
+    }
+    assert.deepEqual(posts, ["pause", "unpause"]);
+  } finally {
+    await browser?.close();
+    engine.close();
+    if (manager.exitCode === null && manager.signalCode === null) {
+      manager.kill();
+      await once(manager, "exit");
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});

@@ -222,7 +222,7 @@ path = "/"`),
       containers.onclick = viewContainers;
       details.append(
         element("summary", "Grant exact lifecycle actions after observation works"),
-        element("p", "Find the intended container’s full ID in Containers. Add a grant for that ID to a new staging copy. Include only the actions you want to allow. A same-name replacement needs its own grant."),
+        element("p", "Find the intended container’s full ID in Containers. Add a grant for that ID to a new staging copy. Choose only the needed actions from start, stop, restart, pause and unpause. Pausing requires engine support. A same-name replacement needs its own grant."),
         element("pre", `[[docker.control]]
 id = "<full 64-character lowercase Docker container ID>"
 actions = ["start"]`),

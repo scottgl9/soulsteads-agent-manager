@@ -77,7 +77,7 @@ impl Journal {
         self.reconcile_failed()?;
         Ok(self.db.query_row(
             "SELECT id,revision,action,outcome,time FROM activity
-             WHERE ticket=? AND node=? AND action IN ('container_start','container_stop','container_restart')",
+             WHERE ticket=? AND node=? AND action IN ('container_start','container_stop','container_restart','container_pause','container_unpause')",
             params![ticket.to_string(), node], |r| Ok(json!({
                 "ticket":ticket,"node":node,"id":r.get::<_,String>(0)?,
                 "revision":r.get::<_,String>(1)?,"action":r.get::<_,String>(2)?,
@@ -103,7 +103,7 @@ impl Journal {
                  AND NOT EXISTS (SELECT 1 FROM backup_operation o JOIN backup_item i ON i.ticket=o.ticket
                                   WHERE o.node=?2 AND i.state='pending')
                ))
-               AND (?5 NOT IN ('container_start','container_stop','container_restart') OR (
+               AND (?5 NOT IN ('container_start','container_stop','container_restart','container_pause','container_unpause') OR (
                  NOT EXISTS (SELECT 1 FROM activity
                              WHERE node=?2 AND id=?3 AND revision=?4 AND action=?5 AND outcome='unknown')
                ))",

@@ -143,10 +143,19 @@ fn api_version(s: &str) -> Result<(u32, u32), Status> {
     ))
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct EngineInfo {
     #[serde(rename = "ID")]
     id: String,
+    #[serde(rename = "CgroupDriver")]
+    cgroup_driver: Option<String>,
+}
+
+impl EngineInfo {
+    fn supports(&self, action: Action) -> bool {
+        !matches!(action, Action::Pause | Action::Unpause)
+            || matches!(self.cgroup_driver.as_deref(), Some("systemd" | "cgroupfs"))
+    }
 }
 
 fn valid_engine_id(id: &str) -> bool {
@@ -159,7 +168,7 @@ fn valid_engine_id(id: &str) -> bool {
 #[derive(Clone)]
 struct Engine {
     endpoint: Endpoint,
-    id: String,
+    info: EngineInfo,
 }
 
 impl Engine {
@@ -177,11 +186,11 @@ impl Engine {
         if !((minimum..=maximum).contains(&(1, 44))) {
             return Err(Status::UnsupportedEngine);
         }
-        let id = Self::engine_id(&endpoint).await?;
-        Ok(Self { endpoint, id })
+        let info = Self::engine_info(&endpoint).await?;
+        Ok(Self { endpoint, info })
     }
 
-    async fn engine_id(endpoint: &Endpoint) -> Result<String, Status> {
+    async fn engine_info(endpoint: &Endpoint) -> Result<EngineInfo, Status> {
         let info: EngineInfo = endpoint
             .get(format!("/{API}/info"), PROBE_BYTES)
             .await?
@@ -189,11 +198,11 @@ impl Engine {
         if !valid_engine_id(&info.id) {
             return Err(Status::Malformed);
         }
-        Ok(info.id)
+        Ok(info)
     }
 
     async fn current(&self) -> Result<(), Status> {
-        if Self::engine_id(&self.endpoint).await? != self.id {
+        if Self::engine_info(&self.endpoint).await? != self.info {
             return Err(Status::Unavailable);
         }
         self.endpoint.unchanged()
@@ -220,7 +229,7 @@ impl Engine {
         let identity = (
             "docker-v1",
             node,
-            &self.id,
+            &self.info.id,
             &self.endpoint.identity,
             policy,
             &row.id,
@@ -375,6 +384,9 @@ async fn read_inventory(policy: &Enrollment, node: &str) -> Result<Report, Statu
                 let (index, container) = result.map_err(|_| Status::Unavailable)?;
                 if let Some(mut container) = container? {
                     container.actions = policy.actions(&container.id, container.state);
+                    container
+                        .actions
+                        .retain(|action| engine.info.supports(*action));
                     containers.push((index, container));
                 } else {
                     report.partial = true;
@@ -413,7 +425,7 @@ pub(super) async fn act(
     let fingerprint = policy_digest(policy);
     let Ok(Ok((engine, Some(before)))) = timeout(READ_BUDGET, async {
         let engine = Engine::open(&policy.socket).await?;
-        if engine.id_is_shadowed(id).await? {
+        if !engine.info.supports(action) || engine.id_is_shadowed(id).await? {
             return Err(Status::Unavailable);
         }
         let before = engine.inspect(id, node, &fingerprint).await?;
@@ -430,6 +442,8 @@ pub(super) async fn act(
         Action::Start => "start",
         Action::Stop => "stop",
         Action::Restart => "restart",
+        Action::Pause => "pause",
+        Action::Unpause => "unpause",
     };
     match timeout(
         ACTION_BUDGET,
@@ -485,6 +499,22 @@ mod tests {
     }
 
     #[test]
+    fn freezer_controls_require_a_cgroup_driver() {
+        for (driver, supported) in [
+            (None, false),
+            (Some("none"), false),
+            (Some("systemd"), true),
+            (Some("cgroupfs"), true),
+        ] {
+            let info: EngineInfo =
+                serde_json::from_value(json!({"ID":"lab","CgroupDriver":driver})).unwrap();
+            assert!(info.supports(Action::Restart));
+            assert_eq!(info.supports(Action::Pause), supported);
+            assert_eq!(info.supports(Action::Unpause), supported);
+        }
+    }
+
+    #[test]
     fn inspected_projection_omits_private_values_and_lifecycle_verification_is_exact() {
         const ZERO: &str = "0001-01-01T00:00:00Z";
         const START: &str = "2026-01-01T12:00:05.123456789Z";
@@ -504,6 +534,12 @@ mod tests {
         assert!(exited.verified(Action::Stop, &running));
         assert!(!exited.verified(Action::Stop, &exited));
         assert!(!paused.verified(Action::Stop, &running));
+        assert!(paused.verified(Action::Pause, &running));
+        assert!(running.verified(Action::Unpause, &paused));
+        assert!(!paused.verified(Action::Pause, &paused));
+        assert!(!running.verified(Action::Unpause, &running));
+        assert!(!row("running", FINISH, ZERO).verified(Action::Unpause, &paused));
+        assert!(!paused.verified(Action::Pause, &created));
         let mut replacement = row("running", START, ZERO);
         replacement.id = "c".repeat(64);
         assert!(!replacement.verified(Action::Start, &created));
