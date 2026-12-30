@@ -951,19 +951,20 @@ def duplicate_before_admission(manager, key, client, relay):
     print("PASS real pinned SSH held before admission; duplicate on same or distinct review stays unmarked and exact 404 during admission cannot clear ticket; definitive later refusal retains one saved receipt")
 
 
+def run_backup_browser(url, scenario):
+    result = subprocess.run([os.environ["MANAGER_NODE"], "/source/tests/skillstore-backup.cjs", ROOT, url],
+                            env={**os.environ, "MANAGER_BACKUP_SCENARIO": scenario}, timeout=55)
+    assert result.returncode == 0, f"browser failed: {scenario}"
+
+
 def browser_preadmission_case(manager, key, clients, profiles, relay):
     node = "fixture-remote"
     owner = OWNER[node]
     base = endpoint(node) + "/archive"
 
-    def driver(url, scenario):
-        result = subprocess.run([os.environ["MANAGER_NODE"], "/source/tests/skillstore-backup.cjs", ROOT, url],
-                                env={**os.environ, "MANAGER_BACKUP_SCENARIO": scenario}, timeout=55)
-        assert result.returncode == 0, f"browser failed: {scenario}"
-
     with fixture.manager_server(manager, ROOT) as url:
-        driver(url, "offline-new")
-        driver(url, "offline-new-unmarked-lookup")
+        run_backup_browser(url, "offline-new")
+        run_backup_browser(url, "offline-new-unmarked-lookup")
         assert relay.saves == relay.commits == 0
         assert fixture.api(url, key, "history") == []
         preview = fixture.api(url, key, base + "/preview")
@@ -972,10 +973,10 @@ def browser_preadmission_case(manager, key, clients, profiles, relay):
             "review": preview["review"], "ticket": ticket, "selected": [chosen(preview, "remote-second")],
         })
         (ROOT / "historical-ticket").write_text(ticket)
-        driver(url, "offline-existing")
+        run_backup_browser(url, "offline-existing")
         assert fixture.api(url, key, base + "/receipts/" + ticket) == prior
         assert relay.saves == relay.commits == 1
-        driver(url, "late-unmarked")
+        run_backup_browser(url, "late-unmarked")
         assert relay.saves == relay.commits == 2
         assert len(fixture.api(url, key, "history")) == 2
     for name in ("remote-chosen", "remote-second"):
@@ -989,13 +990,8 @@ def browser_recovery_regressions(manager, key, clients, relay):
     base = endpoint(node) + "/archive"
     ticket = str(uuid4())
 
-    def driver(url, scenario):
-        result = subprocess.run([os.environ["MANAGER_NODE"], "/source/tests/skillstore-backup.cjs", ROOT, url],
-                                env={**os.environ, "MANAGER_BACKUP_SCENARIO": scenario}, timeout=55)
-        assert result.returncode == 0, f"browser failed: {scenario}"
-
     with fixture.manager_server(manager, ROOT) as url:
-        driver(url, "reject-stale-review")
+        run_backup_browser(url, "reject-stale-review")
         assert relay.saves == 0 and fixture.api(url, key, "history") == []
         assert clients["fixture-local"]._call("tracked_list", owner=OWNER["fixture-local"]) == []
         preview = fixture.api(url, key, base + "/preview")
@@ -1004,8 +1000,8 @@ def browser_recovery_regressions(manager, key, clients, relay):
         })
         assert receipt["items"][0]["status"] == "saved" and receipt["transport"] == "ssh"
         (ROOT / "historical-ticket").write_text(ticket)
-        driver(url, "existing-ticket")
-        driver(url, "recorded-refusal")
+        run_backup_browser(url, "existing-ticket")
+        run_backup_browser(url, "recorded-refusal")
         assert relay.saves == 1 and relay.commits == 1
 
     with closing(sqlite3.connect(ROOT / "activity.db")) as db, db:
@@ -1030,8 +1026,8 @@ def browser_recovery_regressions(manager, key, clients, relay):
             fixture.api(url, key, base + "/preview", status=404)
             fixture.api(url, key, trail + "/review", {}, status=409)
             fixture.api(url, key, base + "/receipts/" + str(uuid4()), status=404)
-            driver(url, "removed-bookmark")
-            driver(url, "removed-bookmark-offline")
+            run_backup_browser(url, "removed-bookmark")
+            run_backup_browser(url, "removed-bookmark-offline")
     finally:
         fleet.write_text(previous)
     assert relay.saves == 1 and relay.commits == 1
