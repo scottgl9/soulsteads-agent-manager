@@ -197,7 +197,7 @@ embed = false
                 assert (small["binary_presence"],small["database_presence"],small["tcp_listening"])==expected,small
                 snapshots.append(small)
                 return rows
-            absent=inspect("no_product_executable_or_database",("missing","missing",False))
+            inspect("no_product_executable_or_database",("missing","missing",False))
             status,body=http(mport,"/api/apps",mkey)
             assert status==200
             apps=json.loads(body)
@@ -205,7 +205,7 @@ embed = false
             # The app binding is declared before installation or readiness.
             shutil.copy2(workboard_stage,workboard)
             assert command([workboard,"--version"],env).strip()==version_w
-            binary=inspect("verified_release_executable_present",("present","missing",False))
+            inspect("verified_release_executable_present",("present","missing",False))
             setup=json.loads(command([workboard,"--db",database,"setup"],env))
             assert setup["ok"] is True and setup["created"] is True and setup["project"]=="LOCAL"
             wkey=setup.pop("api_key")
