@@ -10,7 +10,7 @@ Start by choosing a task below. Package installation, configuration, service sta
 | --- | --- |
 | Find a release or installer | Open the product’s official release or installation guide. Follow that product’s instructions on the selected machine. |
 | Manage an existing service | Inspect an exact enrollment. Start, stop, or restart existing Linux user services when the owner explicitly granted control. |
-| Install a staged native release | Review and confirm a pinned Linux archive on a local host. Workboard also supports an explicitly enrolled SSH host. Package only; configuration and service startup are separate. |
+| Install a staged native release | Review and confirm a pinned Linux archive locally or over [enrolled SSH](#use-the-same-controls-over-vault-ssh). The eight package installers verify a binary and receipt. Configuration and service startup are separate. |
 | Switch an enrolled Messaging service | [Review and confirm](#activate-a-staged-messaging-version-over-ssh) the pinned Linux x86-64 v0.6.0 or v0.7.0 executable for one separately granted user service. |
 | Install Skillstore | Open the managed native Linux installer. The host owner must approve and stage the exact supported artifact; Manager previews the install before confirming it. This is not a general installer for the stable Python package. |
 | Set up standalone Hindsight | Follow the [Linux host-owner workflow](hindsight.md#install-a-managed-linux-user-service) for offline installation, local configuration, and user-service controls. The browser does not install or manage the database. |
@@ -21,8 +21,8 @@ Start by choosing a task below. Package installation, configuration, service sta
 
 The catalog works without contacting GitHub in the background. It includes snapshots of Soulsteads releases, a separate Skillstore Rust preview, and upstream Hindsight.
 
-- ACP and Chat Connector are release references.
-- Agent Computer has local binary installation controls, not service enrollment.
+- Chat Connector is a release reference.
+- ACP and Agent Computer support binary installation on local and enrolled SSH machines. The installer leaves their runtimes stopped.
 - Skillstore's Rust preview has a separate native installation workflow.
 
 Use **Latest release** to check current stable versions and assets; the separate Rust preview links to its exact preview tag. Read those release notes and prerequisites before changing a host.
@@ -33,9 +33,19 @@ Use **Latest release** to check current stable versions and assets; the separate
 2. Verify the host fingerprint with its owner and restrict the authorized key to Manager’s node helper.
 3. Unlock Vault in the calling browser tab and open **Software**.
 
- The host list distinguishes a locked vault, an unapproved binding, a disabled Vault build, and an unreachable helper. Failure to connect does not turn a vault-enrolled machine into an ordinary SSH target. If a selected machine disappears from refreshed inventory, Software keeps that selection unavailable until you choose a different scope.
+The host list distinguishes a locked vault, an unapproved binding, a disabled Vault build, and an unreachable helper. Failure to connect does not turn a vault-enrolled machine into an ordinary SSH target. If a selected machine disappears from refreshed inventory, Software keeps that selection unavailable until you choose a different scope.
 
 Manage only the resources the helper reports and the actions that the host owner has granted. The pinned native Skillstore install and upgrade use the same restricted SSH connection. The host owner approves and stages the candidate artifact **on the target host**. The key does not grant arbitrary shell access, package downloads, or file transfers. These rules also apply to future install, upgrade and configuration adapters. Review uncertain receipts before retrying.
+
+### Install a package from the browser
+
+The host owner first stages the pinned archive and grants installation to an unused destination on that host. Follow the [Workboard instructions](#workboard-package-install-over-enrolled-ssh) for Workboard or the [other native package instructions](#other-native-packages-over-enrolled-ssh) for Messaging, Harness, Forge, Model Router, Gateway, ACP and Agent Computer.
+
+1. In **Software**, select the remote machine. Find the product and choose **Check SSH** for its installation. Check that the displayed machine and release match your intended target.
+2. Choose **Review** for that installation. Read the exact destination before confirming. Record it in case the browser disconnects.
+3. Confirm once. Look for the message that the binary and receipt were verified. Choose **Check SSH** again. A successful check reports **Installed binary matches its recorded receipt**.
+
+If confirmation is interrupted, check the remote installation audit and verify the original destination before retrying. To run the installed version, follow the product’s setup guide and check its service separately. An existing running process may still use a different binary.
 
 ## Messaging: local native package installation (preview)
 
