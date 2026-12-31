@@ -102,8 +102,9 @@ copy the draft before closing the panel and verify delivery in Workspace.
 
 ## Choose data sources
 
-Add entries to `sources` with distinct IDs. Each binds a single `node`,
-`resource` and logical `agent`. The native kind must match inventory. Map
+Add entries to `sources` with distinct IDs. Each binds a single `node` and
+`resource`. Include the logical `agent` for every kind except the
+machine-wide `manager` catalog. The native kind must match inventory. Map
 `target` to a product identity when it differs. App links come from Manager's
 own registry. HTTP sources use an origin without a path, credentials, query or
 fragment. Use HTTPS with a trusted certificate across machines, optionally
@@ -116,14 +117,15 @@ may require keys with powers beyond what their widgets expose.
 | --- | --- |
 | `workboard` | Set `project`, `origin` and a dashboard viewer key. The board filters by project and assignee, groups by state, shows blockers and optional `metadata.due_at`, and links to the issue. Metrics reflect the current snapshot. |
 | `harness` | Set absolute paths for `binary`, `home` and `config` on the adapter host. The agent ID must match. Use a dedicated observer config with the same workspace and literal provider URL. The CLI receives only HOME and PATH. Work, history and seven-day usage come from read-only commands. The optional context estimate previews a one-byte input for the first session. Live writers can prevent that estimate. |
-| `gateway` | Give console inventory access. Pending reviews filter out expired, approved and stale-policy rows. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
+| `gateway` | Use an operator with console inventory access. A view-only account can receive empty lists. Manager shows pending decisions and expiring grants without grant keys. Expired, approved and stale-policy requests drop out. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
 | `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Spend requires a billing report. |
 | `forge` | Use a reader credential. Optionally restrict to one `work_id`. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Use the displayed run ID in Forge to open the original artifacts. |
-| `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. The adapter accepts no keyboard, pointer or control operation. Open the viewer for a separate authorized control session. |
-| `hindsight` | Bind one `bank` and label its sharing `scope`. Only a submitted search calls recall. Scope text is descriptive. Enforce bank permissions at the provider. |
+| `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. An idle browser stops polling. Start a browser in Computer before reconnecting. The adapter accepts no keyboard, pointer or control operation. Open the viewer for a separate authorized control session. |
+| `hindsight` | Bind one `bank` and label its sharing `scope`. Only a submitted search calls recall. Optionally enable `"browse": true` for **Recent memories**. Clicking it requests up to ten valid facts, source IDs and bank statistics. Scope text is descriptive. Enforce bank permissions at the provider. |
 | `memory` | Use an independent provider accepting a POST with `query` at `/v1/widgets/<id>/search`. Return version 1, the mapped agent, optional `index` status and up to 20 items with title, source and detail. |
 | `home` | Set `path` to an absolute Home directory. The manifest name must match the target. Display runtime, schema and file presence without reading the contents of instructions or memories. |
 | `skillstore` | Use a registry URL as `origin`. Reviewed versions come from `list_skills`. An optional `installed` map of skill names to versions enables comparison with an operator-supplied inventory. |
+| `manager` | Connect the machine-wide [suite and Platform inventory](#compare-a-suite-catalog-with-local-receipts). |
 | `report` | Connect a local exporter or private HTTPS service as described below. |
 
 For example, use these entries for two independent services.
@@ -143,9 +145,64 @@ For example, use these entries for two independent services.
 ]
 ```
 
+## Compare a suite catalog with local receipts
+
+Add **Software and capabilities** in the fleet, workspace or machine view.
+An enrolled Manager port probe has no agent bindings, so its machine
+catalog disappears when you select an agent.
+
+```json
+{
+  "id": "east-releases", "kind": "manager", "node": "east",
+  "resource": "console", "path": "/srv/soulsteads/data/install-channels.json",
+  "checkouts": {"manager": "/srv/soulsteads-agent-manager"},
+  "receipts": {"gateway": "/srv/installed/soulsteads-agent-gateway-v0.2.0/install-receipt.json"}
+}
+```
+
+Use the suite's `data/install-channels.json` and optional local maps keyed by
+its selectors. Supply paths on the adapter host for the machine being reported.
+A receipt identifies the recorded install version. It does not establish which
+process is running. **Different pin** can mean a newer or older version.
+The suite pin is a release snapshot and can differ from upstream releases.
+For configured source checkouts the adapter checks the lengths and SHA-256
+digests of bundled Platform files against their local manifest. Use this to
+identify file drift. It does not prove runtime compatibility or authenticate
+the source checkout. These checks perform no installation or network lookup.
+
+## Connect Hermes directly
+
+Use the interpreter from an existing Hermes installation with the read-only
+persistence API, tested with Hermes v1.1.2. Run this on the profile owner’s
+machine. Supply an existing profile directory and a dedicated output file
+outside it. The example publishes every 30 seconds. Omit `--interval 30`
+for a single snapshot.
+
+```sh
+reports="$HOME/.local/state/manager-reports"
+mkdir -p -m 700 "$reports"
+"$HOME/.hermes/hermes-agent/venv/bin/python" -I -B scripts/widgets/hermes_report.py \
+  "$HOME/.hermes/profiles/builder" builder "$reports/builder.json" --interval 30
+```
+
+Adjust the interpreter and profile paths to match your installation. Register
+a `report` as shown below, setting its `path` to the absolute destination.
+For another machine, publish the JSON through your authenticated HTTPS
+service or transfer it atomically into a private directory. Only the exporter
+needs Hermes. Neither process needs Soulsteads Harness.
+
+The report includes the most recent 20 visible sessions, start and end
+events, unread status, model, message and tool counts, request and token
+usage and billed or estimated costs where available. **Open** means the
+session has no recorded end. It does not establish that a worker is running.
+The exporter disables previews and excludes prompts, messages, working
+directories and tool arguments. Session IDs and model names remain visible
+to Manager owners. Use a separate profile for each authorization boundary.
+Stop the exporter with Ctrl+C. An unchanged report expires after two minutes.
+
 ## Publish independent data
 
-A Hermes deployment or another runtime can publish a small JSON snapshot
+An independent runtime can publish a small JSON snapshot
 without a Manager library. Use `kind` set to `report` with an absolute `path`
 to a trusted local JSON file, or provide an HTTPS `origin` and `credential_env`
 for GET `/v1/widgets/<id>`. Bind it to the matching enrolled resource. An
@@ -161,8 +218,8 @@ example registration follows.
 
 Choose a view from `sessions`, `tasks`, `metrics`, `reviews`, `workflows`,
 `network`, `activity`, `performance` or `catalog`. Use the same format for
-Connector delivery health, ACP capabilities, Platform compatibility, suite
-upgrades, measured network activity and costs. These values require a
+Connector delivery health, ACP capabilities, runtime compatibility, measured
+network activity and costs. These values require a
 publisher. No exporter is installed automatically.
 
 The following command prints a valid sample. Replace the sample with
@@ -203,11 +260,13 @@ Run `python3 -B tests/test_widgets.py` for offline checks. The Linux Chromium
 test `node --test tests/dashboard.cjs` uses the same `CHROMIUM`, `NODE_PATH`
 and `MANAGER_BIN` settings as the Agents suite. To exercise disposable real
 products too, set absolute paths for `WORKBOARD_BIN`, `HARNESS_BIN`,
-`MESSAGING_BIN` and Messaging's `ACP_BIN` test fixture. The test never
-requires a production key or a real model.
+`MESSAGING_BIN` and Messaging's `ACP_BIN` test fixture. Add `HERMES_PYTHON`
+to create and display an isolated Hermes session. The test never requires a production key or a real model.
 
 For a loopback-only SSH check, follow the prerequisites in
 `tests/ssh_fleet.py` and set `DASHBOARD_NODE_BIN` to the absolute Node.js
 executable along with `CHROMIUM` and `NODE_PATH`. The fixture verifies the
 independent report against remote inventory, then stops SSH and checks
 that the local resource remains visible and the remote links become unknown.
+
+For the optional product checks, see [Verify live widget sources](widget-verification.md).

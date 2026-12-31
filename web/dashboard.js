@@ -181,9 +181,12 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     }, 15000);
   }
   function inScope(s) {
-    return rows.some(({m, r}) => m.id === s.node && r.id === s.resource &&
-      (s.kind === "report" || s.kind === r.kind) && agentIds(r).includes(s.agent) &&
-      (!scope.startsWith("agent:") || scope === "agent:" + s.agent));
+    return rows.some(({m, r}) => {
+      if (m.id !== s.node || r.id !== s.resource) return false;
+      if (s.kind === "manager") return r.kind === "manager" && !scope.startsWith("agent:");
+      return (s.kind === "report" || s.kind === r.kind) && agentIds(r).includes(s.agent) &&
+        (!scope.startsWith("agent:") || scope === "agent:" + s.agent);
+    });
   }
   function chooseScope() {
     const fleet = snapshot.fleet;
@@ -282,7 +285,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     return snapshot.apps.find(app => app.node === s.node && app.resource === s.resource);
   }
   function sourceLine(s) {
-    const line = box("row widget-source", heading(s.label), el("small", s.node + " / " + s.resource + " · " + s.agent));
+    const line = box("row widget-source", heading(s.label), el("small", s.node + " / " + s.resource + " · " + (s.agent || "Machine")));
     const app = linkFor(s);
     if (app) line.append(launch(app));
     return line;
@@ -390,10 +393,14 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         if (s.kind === "router" && direct) area.append(el("small", "Router-wide totals since startup. Route attempts cover five minutes. Probes and queue are latest samples."));
         if (s.kind === "harness" && (metric || direct)) area.append(el("small", "Seven-day usage and tool counts. Context estimates use a one-byte test input for the first listed session."));
         const columns = new Map();
+        if (direct && s.kind === "gateway")
+          area.append(el("small", "Gateway limits approval and authorization details to operators."));
         if (direct && !(data.items?.length || data.reviews?.length || data.events?.length) && !Object.keys(data.metrics || {}).length)
           area.append(el("small", "No matching records."));
         if (direct) for (const row of data.items || []) {
-          const label = line(row.title, row.detail, row.state);
+          if (row.expires && row.expires <= Date.now()) continue;
+          const label = line(row.title, row.detail + (row.expires ? " · Expires " + stamp(row.expires) : ""), row.state);
+          if (row.expires) label.dataset.expires = String(row.expires);
           const app = linkFor(s);
           if (s.kind === "workboard" && app && row.key) {
             const url = new URL(app.url);
@@ -492,7 +499,14 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     const retry = ctl("Check conversation", () => poll(active));
     const composer = box("widget-compose", prompt, send);
     const controls = box("row", choose);
-    if (id === "knowledge") controls.append(prompt);
+    const recent = ctl("Recent memories", () => begin(true));
+    function allowBrowse() {
+      recent.hidden = !!active || !eligible.find(s => s.id === choose.value)?.operations.includes("recent");
+    }
+    if (id === "knowledge") {
+      controls.append(prompt, recent);
+      choose.onchange = allowBrowse;
+    }
     controls.append(start, stop);
     panel.body.append(controls, status, results);
     if (id === "chat") panel.body.append(composer, retry);
@@ -511,22 +525,28 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       prompt.disabled = false;
       results.replaceChildren();
     }
-    function begin() {
+    function begin(browse = false) {
       const s = eligible.find(entry => entry.id === choose.value && entry.view === id);
-      if (!s || (id === "knowledge" && !prompt.value.trim())) return;
+      const listing = browse === true && id === "knowledge";
+      if (!s || (listing && !s.operations.includes("recent")) ||
+          (!listing && id === "knowledge" && !prompt.value.trim())) return;
       active = s;
       choose.disabled = true;
+      if (id === "knowledge") {
+        recent.hidden = true;
+        prompt.disabled = true;
+      }
       start.hidden = true;
       stop.hidden = false;
       results.replaceChildren();
-      void poll(s);
+      void poll(s, listing);
     }
-    async function poll(s) {
+    async function poll(s, listing = false) {
       if (!s || busy || s !== active) return;
       clearTimeout(tick);
       const token = ++changed;
       busy = true;
-      const op = id === "preview" ? "frame" : id === "knowledge" ? "search" : "read";
+      const op = listing ? "recent" : id === "preview" ? "frame" : id === "knowledge" ? "search" : "read";
       if (!results.childElementCount) status.textContent = "Connecting…";
       try {
         const {data, observed} = await request(s, op, op === "search" ? {text:prompt.value} : {});
@@ -548,6 +568,13 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
           retry.hidden = true;
           draw();
         } else if (id === "preview") {
+          if (data.idle) {
+            close();
+            status.textContent = "No active browser session. Start a browser in Agent Computer, then reconnect.";
+            const app = linkFor(s);
+            if (app) results.append(launch(app));
+            return;
+          }
           if (!/^iVBORw0KGgo[A-Za-z0-9+/=]+$/.test(data.png)) throw Error("Unavailable");
           const image = el("img");
           image.alt = "Read-only preview from " + s.label;
@@ -557,7 +584,9 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
             (data.manual ? " · Manual session" : "");
         } else {
           results.replaceChildren(...data.items.map(r => line(r.title, r.detail, r.state)));
-          status.textContent = [data.items.length + " matching memories", data.index, stamp(observed)].filter(Boolean).join(" · ");
+          if (data.metrics) results.prepend(stats(data.metrics));
+          const label = listing ? " recent memories" : " matching memories";
+          status.textContent = [data.items.length + label, data.index, stamp(observed)].filter(Boolean).join(" · ");
         }
         const app = linkFor(s);
         if (app) results.append(id === "chat" && app.chat_agents?.[s.agent] === s.target
@@ -637,6 +666,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         prompt.disabled = false;
         options(choose, sources.map(s => [s.id, [s.label, s.node + "/" + s.resource, s.agent, s.target, s.scope].filter(Boolean).join(" · ")]));
         choose.disabled = start.disabled = !sources.length;
+        if (id === "knowledge") allowBrowse();
         if (!sources.length) status.textContent = "No matching source in this scope.";
         else if (status.textContent === "No matching source in this scope.") status.textContent = "";
       }
