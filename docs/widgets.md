@@ -100,6 +100,33 @@ Manager keeps the draft in memory and does not retry. Use **Check conversation**
 and verify the transcript before sending again. If the registration disappears,
 copy the draft before closing the panel and verify delivery in Workspace.
 
+## Monitor replies and ACP capabilities
+
+With a Messaging build containing the delivery endpoint from
+[#407](https://github.com/soulsteads/soulsteads-agent-messaging/pull/407),
+add a separate registration to the same `sources` list. It can stand alone
+without Mini chat.
+
+```json
+{
+  "id": "build-delivery", "kind": "messaging", "view": "delivery",
+  "node": "east", "resource": "chat", "agent": "atlas", "target": "build",
+  "origin": "https://chat.example.org", "credential_env": "WORKSPACE_KEY"
+}
+```
+
+Restart the adapter and add **Channel delivery**. This source reads only
+the per-agent summary. It cannot send a message or retrieve a transcript
+through the widget. The underlying Workspace key still has its normal
+privileges. Older Messaging builds show this source as unavailable.
+
+The Workspace row covers the current chat's latest 24 turns. Channel
+counters start when the agent's bridge starts. Each accepted reply means
+the connector reported success for the final text. A send error can leave
+delivery uncertain. Check the channel before retrying. Connection state is
+separate. The ACP row appears only when the current attached session can
+report advertised features. Load and resume are separate capabilities.
+
 ## Choose data sources
 
 Add entries to `sources` with distinct IDs. Each binds a single `node` and
@@ -120,7 +147,7 @@ may require keys with powers beyond what their widgets expose.
 | `gateway` | Use an operator with console inventory access. A view-only account can receive empty lists. Manager shows pending decisions and expiring grants without grant keys. Expired, approved and stale-policy requests drop out. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
 | `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Spend requires a billing report. |
 | `forge` | Use a reader credential. Optionally restrict to one `work_id`. Approval inbox matches the latest 100 pending requests to active runs in the 20 most recent results for this scope. It shows titles, owners, steps, IDs and any expiry. Keep sensitive data out of approval titles. Make decisions in Forge. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Use the displayed run ID in Forge to open the original artifacts. |
-| `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. An idle browser stops polling. Start a browser in Computer before reconnecting. The adapter accepts no keyboard, pointer or control operation. Open the viewer for a separate authorized control session. |
+| `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. An idle browser stops polling. Start a browser in Computer before reconnecting. The adapter accepts no keyboard, pointer or control operation. Register the viewer as the resource’s app. **Open Computer for control** stops the preview and opens the viewer in a new tab. Enter the viewer key there, choose **Take control**, then **Return to agent** when done. Closing the viewer keeps the agent paused. The viewer must be reachable from your browser. A loopback URL on a remote host requires a separately configured private connection. |
 | `hindsight` | Bind one `bank` and label its sharing `scope`. Only a submitted search calls recall. Optionally enable `"browse": true` for **Recent memories**. Clicking it requests up to ten valid facts, source IDs and bank statistics. Scope text is descriptive. Enforce bank permissions at the provider. |
 | `memory` | Use an independent provider accepting a POST with `query` at `/v1/widgets/<id>/search`. Return version 1, the mapped agent, optional `index` status and up to 20 items with title, source and detail. |
 | `home` | Set `path` to an absolute Home directory. The manifest name must match the target. Display runtime, schema and file presence without reading the contents of instructions or memories. |
@@ -199,6 +226,37 @@ The exporter disables previews and excludes prompts, messages, working
 directories and tool arguments. Session IDs and model names remain visible
 to Manager owners. Use a separate profile for each authorization boundary.
 Stop the exporter with Ctrl+C. An unchanged report expires after two minutes.
+
+## Measure Linux service resources
+
+Run this optional publisher on each host with cgroup v2. Choose disjoint
+groups dedicated to the services you want to attribute to one agent.
+For user services, `systemctl --user show --property=ControlGroup --value UNIT`
+reports the path relative to `/sys/fs/cgroup`. Confirm each result is nonempty
+and belongs to the intended unit. Substitute your actual paths below.
+
+```sh
+reports="$HOME/.local/state/manager-reports"
+mkdir -p -m 700 "$reports"
+python3 -B scripts/widgets/resource_report.py builder "$reports/resources.json" \
+  runner=/sys/fs/cgroup/agents.slice/builder.service \
+  chat=/sys/fs/cgroup/agents.slice/builder-chat.service --interval 15
+```
+
+The first snapshot arrives after one interval. Add `--once` for a single
+interval. Register the output like the report below with a distinct ID,
+`"target": "builder"`, `"view": "performance"` and the absolute file path.
+Use authenticated HTTPS or private atomic file transfer between machines.
+Add **Performance** to see the sampling period and each service's CPU
+usage in average cores, current memory in MiB and task count including
+threads. Reports from different hosts stay separate.
+
+The publisher rejects parent and child groups together. If a service is
+missing, its totals become unknown. A restart or a counter reset makes CPU
+unknown until a new interval is available. A shared group includes every
+workload inside it. Never assign the whole host to a single agent unless it
+is truly dedicated. Reports contain the labels you choose and omit group
+paths and process command lines.
 
 ## Publish independent data
 

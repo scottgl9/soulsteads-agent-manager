@@ -113,6 +113,11 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   write("report.json",JSON.stringify({version:1,agent:"external",observed:Date.now(),
     items:[{title:"Independent session",state:"running"}],events:[event,event]}));
   add("report",{resource:"hermes",target:"external",path:file("report.json"),view:"sessions"});
+  if (process.env.WIDGET_CGROUP) {
+    execFileSync("/usr/bin/python3",["-B",path.resolve(__dirname,"../scripts/widgets/resource_report.py"),
+      "atlas",file("usage.json"),"service="+process.env.WIDGET_CGROUP,"--once","--interval","1"],{cwd:root,env});
+    add("report",{id:"usage",resource:"hermes",path:file("usage.json"),view:"performance"});
+  }
   if (process.env.HERMES_PYTHON) {
     const home = file("profile");
     fs.mkdirSync(home,{mode:0o700});
@@ -137,6 +142,7 @@ with open_persistence(profile_scope(), eager=True) as db:
     credentials.CHAT = execFileSync(MESSAGING_BIN,["workspace","issue-key","--directory",file("work")],{env,cwd:root,encoding:"utf8"}).trim();
     run(MESSAGING_BIN,["--serve","--config",file("messaging.json")]);
     add("messaging",{target:"build",send:true,origin:chat,credential_env:"CHAT"});
+    add("messaging",{id:"delivery",view:"delivery",target:"build",origin:chat,credential_env:"CHAT"});
   }
   if (WORKBOARD_BIN) {
     const board = "127.0.0.1:" + await port();
@@ -168,11 +174,11 @@ with open_persistence(profile_scope(), eager=True) as db:
     write(id+".toml",'id="'+id+'"\n'+resources.map(kind =>
       '[[resource]]\nid="'+kind+'"\nkind="'+kind+'"\nport='+server.address().port+(kind === "manager" ? "\n" : '\nagents=["atlas","scout"]\n')).join(""));
   };
-  policy("east",sources.map(s => s.resource));
+  policy("east",[...new Set(sources.map(s => s.resource))]);
   policy("west",["router"]);
   write("manager/fleet.toml",["east","west","missing"].map(id =>
     '[[machine]]\nid="'+id+'"\ngroup="Lab"\nlocal="'+file(id+".toml")+'"\n').join("") +
-    sources.filter(s => ["workboard","messaging"].includes(s.kind)).map(s =>
+    sources.filter(s => ["workboard","messaging","computer"].includes(s.id)).map(s =>
       '[[app]]\nnode="east"\nresource="'+s.resource+'"\nname="'+s.kind+'"\nurl="'+s.origin+'/"\n'+
       (s.kind==="messaging"?'chat_agents={atlas="build"}\n':"")).join(""));
   write("widgets.json",JSON.stringify({version:1,sources}));
@@ -255,6 +261,11 @@ with open_persistence(profile_scope(), eager=True) as db:
     await click("Send");
     await page.waitForFunction(() => document.querySelector(".widget-turn p:last-child")?.textContent.includes("Hello from Manager"));
     assert.equal(await prompt.inputValue(),"");
+    await addWidget("delivery");
+    const delivery = page.getByRole("region",{name:"Channel delivery"});
+    await delivery.getByText(/1 completed · 0 running/).waitFor();
+    await delivery.getByText("Load session",{exact:true}).waitFor();
+    assert.equal(await delivery.getByText("Hello from Manager").count(),0);
     const send = page.getByRole("button",{name:"Send",exact:true});
     let pausedSends = 0;
     const observeSend = request => {
@@ -370,6 +381,11 @@ with open_persistence(profile_scope(), eager=True) as db:
   await click("Move earlier Applications");
   await click("Remove Workboard");
   await click("Done editing");
+  if (process.env.WIDGET_CGROUP) {
+    await addWidget("performance");
+    await see("Average CPU cores");
+    await see("Current memory (MiB)");
+  }
   await addWidget("metrics");
   await see("probe 31 ms");
   await addWidget("workflows");
@@ -406,6 +422,18 @@ with open_persistence(profile_scope(), eager=True) as db:
   const count = frames;
   await wait(1600);
   assert.equal(frames,count);
+  await click("Start preview");
+  const handoff = page.getByRole("link",{name:/Open Computer for control/});
+  await handoff.waitFor();
+  assert.equal(await handoff.getAttribute("href"),origin + "/");
+  assert.equal(await handoff.getAttribute("rel"),"noopener noreferrer");
+  const [viewer] = await Promise.all([page.waitForEvent("popup"),handoff.click()]);
+  await viewer.close();
+  await see("Preview stopped.");
+  assert.equal(await page.locator(".widget-results img").count(),0);
+  const stopped = frames;
+  await wait(1600);
+  assert.equal(frames,stopped);
   reject = true;
   await click("Start preview");
   await see("Access denied");

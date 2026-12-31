@@ -19,7 +19,7 @@ VIEWS = {"messaging": "chat", "workboard": "tasks", "harness": "sessions",
          "computer": "preview", "hindsight": "knowledge", "skillstore": "catalog",
          "home": "catalog", "manager": "catalog", "memory": "knowledge"}
 REPORTS = {"sessions", "tasks", "reviews", "metrics", "workflows", "activity",
-           "catalog", "network", "performance"}
+           "catalog", "network", "performance", "delivery"}
 
 
 def private(path, directory=False):
@@ -45,6 +45,10 @@ class Registry:
             if key in self.sources or not all(ID.fullmatch(entry[k]) for k in fields):
                 raise ValueError("Check unique source IDs and exact node, resource and agent IDs")
             view = VIEWS.get(entry["kind"])
+            if entry["kind"] == "messaging":
+                view = entry.get("view", "chat")
+                if view not in ("chat", "delivery"):
+                    raise ValueError("Expected a chat or delivery view")
             if entry["kind"] == "report" and entry["view"] in REPORTS:
                 view = entry["view"]
             if not view:
