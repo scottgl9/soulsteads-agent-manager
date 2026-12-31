@@ -8,7 +8,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     sessions: "Runtime sessions", reviews: "Approval inbox", metrics: "Model Router",
     network: "Network topology", workflows: "Forge workflows", preview: "Computer preview",
     activity: "Activity feed", performance: "Performance", knowledge: "Memory search",
-    catalog: "Software and capabilities"
+    catalog: "Software and capabilities", delivery: "Channel delivery"
   };
   const defaults = ["fleet", "apps", "chat", "tasks", "sessions", "reviews", "network", "activity"];
   const privateViews = new Set(["chat", "preview", "knowledge"]);
@@ -409,6 +409,8 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         area.append(el("small", "Updated " + stamp(data.published || result.observed)));
         if ((direct || metric) && data.metrics) area.append(stats(data.metrics));
         if (data.period && (direct || metric)) area.append(el("small", "Period · " + data.period));
+        if (direct && s.kind === "messaging" && id === "delivery")
+          area.append(el("small", "Workspace covers up to 24 recent turns. Accepted counts completed text replies the connector handled successfully. Recipient delivery is unknown."));
         if (s.view === "sessions" && direct) area.append(el("small", "Only reported activity is shown. Missing tool, context and subagent data is unknown."));
         if (s.kind === "router" && direct) area.append(el("small", "Router-wide totals since startup. Route attempts cover five minutes. Probes and queue are latest samples."));
         if (s.kind === "harness" && (metric || direct)) area.append(el("small", "Seven-day usage and tool counts. Context estimates use a one-byte test input for the first listed session."));
@@ -613,7 +615,18 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
           status.textContent = [data.items.length + label, data.index, stamp(observed)].filter(Boolean).join(" · ");
         }
         const app = linkFor(s);
-        if (app) results.append(id === "chat" && app.chat_agents?.[s.agent] === s.target
+        if (app && id === "preview") {
+          const handoff = open(new URL(app.url), "Open Computer for control");
+          handoff.onclick = event => {
+            if (!sourceReady() || active !== s || linkFor(s)?.url !== app.url) {
+              event.preventDefault();
+              return;
+            }
+            close();
+            status.textContent = "Preview stopped. Sign in to Computer and choose Take control. Return control there when finished.";
+          };
+          results.append(handoff);
+        } else if (app) results.append(id === "chat" && app.chat_agents?.[s.agent] === s.target
           ? chatLink(s.agent, app, false) : launch(app));
         busy = false;
         if (id !== "knowledge") tick = setTimeout(() => {

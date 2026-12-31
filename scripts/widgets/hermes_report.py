@@ -1,16 +1,13 @@
 """Publish session metadata using the Hermes read-only persistence interface.
 
-Run with the Python interpreter from the Hermes installation. No Manager
-modules, Harness, model calls, terminal scraping or database migrations.
+Run with the Python interpreter from the Hermes installation and the adjacent
+report writer. No model calls, terminal scraping or database migrations.
 """
 import argparse
-import json
 import os
 from pathlib import Path
 import re
-import stat
 import sys
-import tempfile
 import time
 
 
@@ -55,32 +52,15 @@ def snapshot(home, agent):
         return project(rows, agent)
 
 
-def publish(path, data):
-    directory = path.parent.lstat()
-    if (not stat.S_ISDIR(directory.st_mode) or directory.st_uid != os.getuid()
-            or directory.st_mode & 0o077):
-        raise ValueError("Use a private output directory")
-    if path.is_symlink():
-        raise ValueError("Use a dedicated report file")
-    if path.exists():
-        info = path.lstat()
-        if (not stat.S_ISREG(info.st_mode) or info.st_size > 1024 * 1024
-                or info.st_uid != os.getuid() or info.st_mode & 0o077):
-            raise ValueError("Use an owned private report file")
-        previous = json.loads(path.read_bytes())
-        if previous.get("publisher") != "hermes" or previous.get("agent") != data["agent"]:
-            raise ValueError("Refusing to replace an unrelated file")
-    with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, delete=False) as output:
-        tmp = Path(output.name)
-        try:
-            json.dump(data, output, allow_nan=False)
-            output.close()
-            tmp.replace(path)
-        finally:
-            tmp.unlink(missing_ok=True)
-
-
 def main():
+    # The Hermes interpreter runs in isolated mode. Load the adjacent writer
+    # without changing where Hermes resolves its own modules.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        from report_file import publish
+    finally:
+        sys.path.pop(0)
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("home", type=Path, help="Existing Hermes profile home")
     parser.add_argument("agent", help="Exact target ID for the report registration")

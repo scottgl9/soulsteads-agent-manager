@@ -131,6 +131,9 @@ class Provider:
 
     def request(self, op, req):
         if self.kind == "messaging":
+            if self.cfg.get("view") == "delivery":
+                require(op == "read")
+                return self.delivery()
             return self.chat(op, req)
         if self.kind == "forge" and op == "inspect":
             return self.inspect(req["run"])
@@ -173,6 +176,30 @@ class Provider:
         return {"report": self.report, "workboard": self.tasks, "harness": self.sessions,
                 "gateway": self.reviews, "router": self.metrics, "forge": self.workflows,
                 "home": self.home, "manager": self.catalog, "skillstore": self.skills}[self.kind]()
+
+    def delivery(self):
+        if not self.cookie:
+            self.http("/login", login=True)
+        data = self.http("/api/agents/" + self.target + "/delivery")
+        require(data["version"] == 1 and data["agent"] == self.target)
+        recent = data["workspace"]
+        require(all(type(recent[k]) is int and recent[k] >= 0 for k in ("completed", "running", "other")))
+        detail = f"{recent['completed']} completed · {recent['running']} running · {recent['other']} stopped, cancelled or interrupted"
+        items = [item("Workspace turns", "Latest page" if recent["more"] else "Current chat", detail)]
+        if "acp" in data:
+            caps = data["acp"]
+            labels = {"load": "Load session", "resume": "Resume", "list": "List sessions",
+                      "images": "Images", "audio": "Audio"}
+            advertised = [label for key, label in labels.items() if caps.get(key) is True]
+            items.append(item("ACP capabilities", "Advertised", " · ".join(advertised) or "No listed features"))
+
+        def count(value):
+            return str(value) if type(value) is int and value >= 0 else "Unknown"
+
+        for channel in data["channels"][:7]:
+            detail = f"{count(channel['accepted'])} accepted · {count(channel['errors'])} send errors"
+            items.append(item(channel["id"], channel["state"], detail))
+        return {"items": items, "period": "Channel replies since " + clean(data["since"])}
 
     def chat(self, op, req):
         if not self.cookie:

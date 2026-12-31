@@ -119,6 +119,17 @@ class Products(unittest.TestCase):
                 return registry.handle(dict(op=op, source="source", binding=binding, **kwargs))["data"]
         return query
 
+    @unittest.skipUnless(os.getenv("WIDGET_CGROUP"), "set WIDGET_CGROUP")
+    def test_resources(self):
+        out = self.root / "usage.json"
+        self.run_cli(sys.executable, "-B", WIDGETS / "resource_report.py", "atlas", out,
+                     "fixture=" + os.environ["WIDGET_CGROUP"], "--once", "--interval", "1")
+        data = self.source("report", view="performance", path=str(out))()
+        self.assertGreaterEqual(float(data["metrics"]["Average CPU cores"]), 0)
+        self.assertGreaterEqual(float(data["metrics"]["Current memory (MiB)"]), 0)
+        self.assertEqual(data["items"][0]["title"], "fixture")
+        self.assertNotIn(os.environ["WIDGET_CGROUP"], json.dumps(data))
+
     def test_https_report(self):
         # A private CA is scoped to this source. A redirect must not receive
         # a second authenticated request, even if it returns to this same port.
@@ -338,6 +349,12 @@ esac
                 self.assertTrue(frame["png"].startswith("iVBOR"))
                 self.assertFalse(frame["manual"])
                 self.assertEqual(frame["tab"], "1")
+                if os.getenv("CHROMIUM"):
+                    runner = Path(__file__).resolve().with_name("computer_handoff.cjs")
+                    subprocess.run(["node", runner, url, viewer], check=True, timeout=45, cwd=self.root,
+                                   env=self.env | {"CHROMIUM": os.environ["CHROMIUM"],
+                                                   "NODE_PATH": os.getenv("NODE_PATH", "")})
+                    self.assertFalse(query("frame")["manual"])
             finally:
                 child.terminate()
 

@@ -10,7 +10,8 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/widgets"))
 from serve import Denied, Registry, private
-from hermes_report import publish
+from report_file import publish
+import resource_report
 
 BASE = dict(id="source", agent="atlas", resource="work", node="east",
             origin="https://private.example", credential_env="PRIVATE_TOKEN")
@@ -25,6 +26,30 @@ def fixture(kind, **cfg):
 
 
 class WidgetTest(unittest.TestCase):
+    def test_delivery_reads_only_the_selected_agent_summary(self):
+        with self.assertRaises(ValueError):
+            registry("messaging", target="build", view="delivery", send=True)
+        with self.assertRaises(ValueError):
+            registry("messaging", target="build", view="unknown")
+        p = fixture("messaging", target="build", view="delivery")
+        p.cookie = "session"
+        response = dict(version=1, agent="build", since="start",
+                        workspace=dict(completed=1, running=0, other=2, more=True),
+                        channels=[dict(id="matrix", state="connected", accepted=0, errors=None)],
+                        acp={"load": True, "resume": False, "_meta": "private"},
+                        turns=[{"text": "private"}])
+        p.http = Mock(return_value=response)
+        data = p.request("read", {})
+        p.http.assert_called_once_with("/api/agents/build/delivery")
+        self.assertNotIn("private", str(data))
+        self.assertIn("0 accepted · Unknown send errors", str(data))
+        self.assertEqual(data["items"][1]["detail"], "Load session")
+        response["agent"] = "other"
+        with self.assertRaises(Denied):
+            p.request("read", {})
+        with self.assertRaises(Denied):
+            p.request("send", {})
+
     def test_restrict_endpoints_and_files(self):
         for origin in ("http://remote.example", "https://user@example", "https://example/#key",
                        "https://example/path", "file:///etc", "https://example/?token=test"):
@@ -144,12 +169,47 @@ class WidgetTest(unittest.TestCase):
         self.assertEqual(result["items"][0]["state"], "Failed")
         self.assertEqual([c.args[1]["method"] for c in p.http.call_args_list], ["runs", "schedules", "inspect"])
 
+    def test_resource_totals_cover_disjoint_groups_and_distinguish_unknown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "cgroup.controllers").touch()
+            for name in ("runner", "chat"):
+                path = root / name
+                path.mkdir()
+                (path / "memory.current").write_text("1048576")
+                (path / "cpu.stat").write_text("usage_usec 1000")
+                (path / "pids.current").write_text("0")
+            specs = [f"service={root}/runner", f"workspace={root}/chat"]
+            for extra in (f"also={root}/chat", f"child={root}/runner/child",
+                          f"parent={root}", f"service={root}/new", "bad=/tmp"):
+                with self.assertRaises(ValueError):
+                    resource_report.groups([*specs, extra], root)
+            paths = resource_report.groups(specs, root)
+            before = (1, resource_report.sample(paths)[1])
+            (root / "runner/cpu.stat").write_text("usage_usec 1001000")
+            def result():
+                return resource_report.project("atlas", paths, before, (3, resource_report.sample(paths)[1]))
+            report = result()
+            self.assertNotIn(tmp, json.dumps(report))
+            self.assertEqual(report["metrics"], {"Average CPU cores": "0.500",
+                             "Current memory (MiB)": "2.0", "Current tasks": 0})
+            (root / "chat/cpu.stat").write_text("usage_usec 0")
+            self.assertEqual(result()["metrics"]["Average CPU cores"], "Unknown")
+            (root / "chat").rename(root / "old")
+            self.assertEqual(result()["items"][1]["state"], "Unavailable")
+            self.assertEqual(result()["metrics"]["Current tasks"], "Unknown")
+            (root / "chat").mkdir()
+            (root / "chat/cpu.stat").write_text("usage_usec 50000000")
+            self.assertEqual(result()["metrics"]["Average CPU cores"], "Unknown")
+
     def test_hermes_publication_is_private_and_cannot_replace_unrelated_files(self):
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp) / "session.json"
             data = {"publisher": "hermes", "agent": "atlas"}
             publish(output, data)
             publish(output, dict(data, observed=123))
+            with self.assertRaises(ValueError):
+                publish(output, dict(data, publisher="cgroup-v2"))
             self.assertEqual(json.loads(output.read_text())["observed"], 123)
             with self.assertRaises(ValueError):
                 publish(output, dict(data, agent="another-profile"))
