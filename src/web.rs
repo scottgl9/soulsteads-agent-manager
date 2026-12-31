@@ -1503,7 +1503,10 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         && req.method() == "POST"
         && matches!(
             path,
-            "/api/identity/token" | "/api/identity/introspect" | "/api/identity/revoke"
+            "/api/identity/workload"
+                | "/api/identity/token"
+                | "/api/identity/introspect"
+                | "/api/identity/revoke"
         );
     let owner_public = matches!(
         (req.method().as_str(), path),
@@ -2490,7 +2493,27 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         app.tailnet
             .watch(app.paths.state().to_owned(), actual_port, router.clone());
     }
-
+    if app
+        .team
+        .as_ref()
+        .is_some_and(|service| service.has_readers())
+    {
+        let manager = Arc::downgrade(&app);
+        tokio::spawn(async move {
+            let mut ticks = tokio::time::interval(std::time::Duration::from_secs(60));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                let Some(app) = manager.upgrade() else { break };
+                if matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Account))
+                    && let Some(service) = &app.team
+                    && service.sync_groups(&app.fleet_snapshot()).await.is_err()
+                {
+                    eprintln!("Directory refresh failed. Check team access and group readers.");
+                }
+            }
+        });
+    }
     println!("http://{host}");
     axum::serve(listener, router).await?;
     Ok(())

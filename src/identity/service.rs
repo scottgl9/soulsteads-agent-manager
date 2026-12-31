@@ -63,7 +63,7 @@ pub(crate) enum Role {
     Operator,
 }
 impl Role {
-    fn code(self) -> &'static str {
+    pub(super) fn code(self) -> &'static str {
         match self {
             Self::Member => "member",
             Self::Viewer => "viewer",
@@ -80,6 +80,12 @@ pub(crate) struct Binding {
     pub scope: String,
     pub role: Role,
     pub policy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub product_role: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory_rule: Option<String>,
+    #[serde(skip)]
+    pub role_mfa: bool,
 }
 pub(crate) struct Principal {
     pub id: String,
@@ -95,6 +101,35 @@ pub(crate) enum Change {
         scope: String,
         role: Role,
         policy: String,
+        product_role: Option<String>,
+    },
+    SetProductRole {
+        binding: Uuid,
+        product_role: String,
+    },
+    MapGroup {
+        provider: String,
+        group: String,
+        team: String,
+        scope: String,
+        role: Role,
+        product_role: Option<String>,
+        policy: String,
+    },
+    UnmapGroup {
+        id: Uuid,
+    },
+    SyncGroups,
+    RegisterWorkload {
+        client_id: String,
+        team: String,
+        kind: String,
+        agent: String,
+        fingerprint: String,
+        routes: Vec<String>,
+    },
+    RevokeWorkload {
+        id: Uuid,
     },
     Revoke {
         binding: Uuid,
@@ -293,9 +328,9 @@ impl Service {
                     "totp":row.try_get::<_,bool>(4)?,"passkeys":row.try_get::<_,i32>(5)?}))
             })
             .collect::<Result<Vec<_>>>()?;
-        let applications=self.cfg.applications.iter().map(|a|json!({"scope":a.scope(),"policy":a.policy(),"application":true,"redirect_uri":a.redirect_uri})).collect::<Vec<_>>();
+        let applications=self.cfg.applications.iter().map(|a|json!({"scope":a.scope(),"policy":a.policy(),"application":true,"redirect_uri":a.redirect_uri,"roles":a.roles,"workloads":a.workloads})).collect::<Vec<_>>();
         Ok(
-            json!({"accounts":accounts,"bindings":grants,"applications":applications,"targets":crate::node::team::targets(fleet)}),
+            json!({"authorization":self.authorization_list(&client).await?,"accounts":accounts,"bindings":grants,"applications":applications,"targets":crate::node::team::targets(fleet)}),
         )
     }
 }
@@ -316,9 +351,17 @@ async fn bindings(
 ) -> Result<Vec<Binding>> {
     let rows = client
         .query(
-            "SELECT id,account,team,scope,role,policy FROM bindings
-        WHERE audience=$1 AND ($2::text IS NULL OR account=$2) ORDER BY scope,account LIMIT 4097",
-            &[&cfg.audience, &account],
+            "SELECT id,account,team,scope,role,policy,product_role,directory_rule FROM bindings
+        WHERE audience=$1 AND ($2::text IS NULL OR account=$2) AND (directory_rule IS NULL OR
+        (valid_until>clock_timestamp() AND EXISTS (SELECT 1 FROM directory_rules r
+        WHERE r.id=bindings.directory_rule AND r.provider_tag=$3 AND r.provider=ANY($4))))
+        ORDER BY scope,account LIMIT 4097",
+            &[
+                &cfg.audience,
+                &account,
+                &cfg.directory_tag(),
+                &cfg.group_readers.enabled(),
+            ],
         )
         .await?;
     if rows.len() > 4096 {
@@ -333,7 +376,20 @@ async fn bindings(
                 "auditor" => Role::Auditor,
                 _ => return Err(Error::Unavailable),
             };
+            let scope: String = row.try_get(3)?;
+            let product_role: Option<String> = row.try_get(6)?;
+            let role_mfa = product_role.as_ref().is_some_and(|r| {
+                cfg.applications
+                    .iter()
+                    .find(|a| a.scope() == scope)
+                    .and_then(|a| a.roles.get(r))
+                    .copied()
+                    .unwrap_or(false)
+            });
             Ok(Binding {
+                product_role,
+                role_mfa,
+                directory_rule: row.try_get(7)?,
                 id: row.try_get(0)?,
                 account: row.try_get(1)?,
                 team: row.try_get(2)?,
@@ -678,6 +734,9 @@ impl Service {
         change: Change,
         actor: &'static str,
     ) -> Result<Value> {
+        if matches!(change, Change::SyncGroups) {
+            return self.sync_groups(fleet).await;
+        }
         let (_permit, mut client) = self.client().await?;
         let tx = client.transaction().await?;
         let audience = &self.cfg.audience;
@@ -691,7 +750,9 @@ impl Service {
                 scope,
                 role,
                 policy,
+                product_role,
             } => {
+                self.validate_product_role(&scope, role, product_role.as_deref())?;
                 if !name(&team) || self.policy(fleet, &scope, role)? != policy {
                     return Err(Error::Invalid);
                 }
@@ -716,9 +777,9 @@ impl Service {
                 }
                 tx.execute("INSERT INTO resources(audience,scope,team) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
                     &[audience,&scope,&team]).await?;
-                let added=tx.execute("INSERT INTO bindings(id,account,audience,scope,team,role,policy)
-                    SELECT $1,$2,$3,$4,$5,$6,$7 FROM resources WHERE audience=$3 AND scope=$4 AND team=$5",
-                    &[&Uuid::new_v4().to_string(),&account,audience,&scope,&team,&role,&policy]).await?;
+                let added=tx.execute("INSERT INTO bindings(id,account,audience,scope,team,role,policy,product_role)
+                    SELECT $1,$2,$3,$4,$5,$6,$7,$8 FROM resources WHERE audience=$3 AND scope=$4 AND team=$5",
+                    &[&Uuid::new_v4().to_string(),&account,audience,&scope,&team,&role,&policy,&product_role]).await?;
                 if added != 1 {
                     return Err(Error::Conflict);
                 }
@@ -727,7 +788,12 @@ impl Service {
                     audience,
                     actor,
                     "grant",
-                    [&account, &team, &scope, role],
+                    [
+                        &account,
+                        &team,
+                        &scope,
+                        product_role.as_deref().unwrap_or(role),
+                    ],
                 )
                 .await?;
             }
@@ -741,7 +807,7 @@ impl Service {
                     .query_opt(
                         "SELECT b.account,b.team,b.scope,b.policy FROM bindings b
                      JOIN accounts a ON a.id=b.account
-                     WHERE b.audience=$1 AND b.id=$2 AND b.role<>'member' AND b.role<>$3
+                     WHERE b.audience=$1 AND b.id=$2 AND b.role<>'member' AND b.role<>$3 AND b.directory_rule IS NULL
                      AND a.enabled FOR UPDATE OF a,b",
                         &[audience, &binding.to_string(), &role.code()],
                     )
@@ -798,12 +864,12 @@ impl Service {
                 .await?;
             }
             Change::Revoke { binding } => {
-                let row = tx.query_opt("DELETE FROM bindings WHERE audience=$1 AND id=$2 RETURNING account,team,scope,role",
+                let row = tx.query_opt("DELETE FROM bindings WHERE audience=$1 AND id=$2 AND directory_rule IS NULL RETURNING account,team,scope,coalesce(product_role,role)",
                     &[audience,&binding.to_string()]).await?.ok_or(Error::Conflict)?;
                 let scope: String = row.try_get(2)?;
                 tx.execute(
                     "DELETE FROM resources WHERE audience=$1 AND scope=$2 AND NOT EXISTS
-                    (SELECT 1 FROM bindings WHERE audience=$1 AND scope=$2)",
+                    (SELECT 1 FROM bindings WHERE audience=$1 AND scope=$2) AND NOT EXISTS (SELECT 1 FROM directory_rules WHERE audience=$1 AND scope=$2)",
                     &[audience, &scope],
                 )
                 .await?;
@@ -816,13 +882,14 @@ impl Service {
                 )
                 .await?;
             }
+            other => self.change_authorization(&tx, fleet, other, actor).await?,
         }
         tx.commit().await?;
         Ok(json!({"ok":true}))
     }
 }
 
-async fn record_change(
+pub(super) async fn record_change(
     tx: &Transaction<'_>,
     audience: &str,
     actor: &str,

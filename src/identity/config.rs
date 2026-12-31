@@ -21,6 +21,8 @@ pub(super) struct Config {
     pub openldap: Option<Directory>,
     pub active_directory: Option<Directory>,
     pub google: Option<super::google::Google>,
+    #[serde(default)]
+    pub group_readers: super::groups::Readers,
 }
 
 #[derive(Deserialize)]
@@ -89,10 +91,11 @@ impl Config {
         if let Some(google) = &config.google {
             google.validate()?;
         }
+        config.group_readers.validate(&config)?;
         Ok(config)
     }
 
-    pub fn provider_tag(&self) -> String {
+    pub fn directory_tag(&self) -> String {
         use sha2::{Digest, Sha256};
         let profile = |d: &Directory| {
             format!(
@@ -115,10 +118,29 @@ impl Config {
             ))
         )
     }
+    pub fn provider_tag(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let tag = self.directory_tag();
+        let roles: Vec<_> = self
+            .applications
+            .iter()
+            .filter(|a| !a.roles.is_empty())
+            .map(|a| (&a.client_id, &a.roles))
+            .collect();
+        let readers = self.group_readers.enabled();
+        if roles.is_empty() && readers.is_empty() {
+            tag
+        } else {
+            format!(
+                "{:x}",
+                Sha256::digest(format!("{tag}/{roles:?}/{readers:?}"))
+            )
+        }
+    }
     pub async fn check_store(&self, client: &Client) -> Result<()> {
         client
             .query_one(
-                "SELECT 1 FROM schema_version WHERE version=3 AND audience=$1",
+                "SELECT 1 FROM schema_version WHERE version=4 AND audience=$1",
                 &[&self.audience],
             )
             .await?;
@@ -242,6 +264,9 @@ impl Directory {
 // AD stores the first three objectGUID fields in little-endian order.
 // ldap3 returns valid UTF-8 bytes in attrs even for a binary attribute.
 fn ad_matches(entry: &SearchEntry, expected: &str) -> bool {
+    ad_id(entry).as_deref() == Some(expected)
+}
+fn ad_id(entry: &SearchEntry) -> Option<String> {
     let mut values = entry
         .bin_attrs
         .iter()
@@ -254,16 +279,29 @@ fn ad_matches(entry: &SearchEntry, expected: &str) -> bool {
                 .filter(|(k, _)| k.eq_ignore_ascii_case("objectGUID"))
                 .flat_map(|(_, v)| v.iter().map(String::as_bytes)),
         );
-    let Some(bytes) = values.next() else {
-        return false;
-    };
-    values.next().is_none()
-        && uuid::Uuid::from_slice_le(bytes).is_ok_and(|g| g.to_string() == expected)
+    let bytes = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    uuid::Uuid::from_slice_le(bytes)
+        .ok()
+        .map(|id| id.to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ad_filter_selects_direct_members_and_excludes_disabled_accounts() {
+        let filter = ad_member_filter("CN=Ops (EU),DC=example,DC=org");
+        assert!(filter.contains("(!(userAccountControl:1.2.840.113556.1.4.803:=2))"));
+        assert!(
+            filter
+                .to_ascii_lowercase()
+                .contains(r"(memberof=cn=ops \28eu\29,dc=example,dc=org)")
+        );
+    }
+
     #[test]
     fn ad_guid_uses_directory_byte_order_and_one_value() {
         let id = uuid::Uuid::new_v4();
@@ -300,4 +338,116 @@ mod tests {
             assert_eq!(dir.validate().is_ok(), valid);
         }
     }
+}
+
+impl Directory {
+    // Read only direct memberships. Groups supplied by administrators are
+    // complete DNs, never partial LDAP filters. The base lookup also supports
+    // OpenLDAP deployments without the optional memberOf overlay.
+    pub(super) async fn members(
+        &self,
+        reader: &super::groups::Bind,
+        group: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        let settings = LdapConnSettings::new().set_config(Arc::new(tls(self.ca_pem.as_deref())?));
+        let (connection, mut ldap) = LdapConnAsync::with_settings(settings, self.url.as_str())
+            .await
+            .map_err(|_| Error::Unavailable)?;
+        let driver = tokio::spawn(async move {
+            let _ = connection.drive().await;
+        });
+        let result = self.read_members(&mut ldap, reader, group).await;
+        driver.abort();
+        result
+    }
+
+    async fn read_members(
+        &self,
+        ldap: &mut ldap3::Ldap,
+        reader: &super::groups::Bind,
+        group: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        ldap.simple_bind(&reader.dn, &reader.password)
+            .await
+            .and_then(|r| r.success())
+            .map_err(|_| Error::Unavailable)?;
+        let mut ids = std::collections::HashSet::new();
+        if self.upn_suffix.is_some() {
+            let (entries, _) = ldap
+                .search(
+                    &self.people_dn,
+                    Scope::Subtree,
+                    &ad_member_filter(group),
+                    vec!["objectGUID"],
+                )
+                .await
+                .and_then(|r| r.success())
+                .map_err(|_| Error::Unavailable)?;
+            for row in entries {
+                ids.insert(ad_id(&SearchEntry::construct(row)).ok_or(Error::Unavailable)?);
+            }
+            return Ok(ids);
+        }
+        let (mut groups, _) = ldap
+            .search(
+                group,
+                Scope::Base,
+                "(|(objectClass=groupOfNames)(objectClass=groupOfUniqueNames))",
+                vec!["member", "uniqueMember"],
+            )
+            .await
+            .and_then(|r| r.success())
+            .map_err(|_| Error::Unavailable)?;
+        if groups.len() != 1 {
+            return Err(Error::Unavailable);
+        }
+        let entry = SearchEntry::construct(groups.remove(0));
+        let suffix = format!(",{}", self.people_dn.to_ascii_lowercase());
+        let members: Vec<_> = entry
+            .attrs
+            .iter()
+            .filter(|(k, _)| {
+                k.eq_ignore_ascii_case("member") || k.eq_ignore_ascii_case("uniqueMember")
+            })
+            .flat_map(|(_, values)| values)
+            .collect();
+        if members.len() > 1000 {
+            return Err(Error::Unavailable);
+        }
+        for dn in members {
+            if !dn.to_ascii_lowercase().ends_with(&suffix) {
+                continue;
+            }
+            let (entries, _) = ldap
+                .search(dn, Scope::Base, "(objectClass=*)", vec!["entryUUID"])
+                .await
+                .and_then(|r| r.success())
+                .map_err(|_| Error::Unavailable)?;
+            for row in entries {
+                let user = SearchEntry::construct(row);
+                let values = user
+                    .attrs
+                    .iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case("entryUUID"))
+                    .map(|(_, v)| v)
+                    .ok_or(Error::Unavailable)?;
+                if values.len() != 1 {
+                    return Err(Error::Unavailable);
+                }
+                ids.insert(
+                    uuid::Uuid::parse_str(&values[0])
+                        .map_err(|_| Error::Unavailable)?
+                        .to_string(),
+                );
+            }
+        }
+        Ok(ids)
+    }
+}
+
+fn ad_member_filter(group: &str) -> String {
+    format!(
+        "(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf={}))",
+        ldap3::ldap_escape(group)
+    )
 }

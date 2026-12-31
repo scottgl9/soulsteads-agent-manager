@@ -262,6 +262,27 @@ mod tests {
     // The test issuer signs a fresh set of independent OIDC responses. No user
     // credentials, static private keys or external requests are involved.
     #[test]
+    fn workspace_members_require_an_active_direct_user() {
+        let page: GroupPage = serde_json::from_value(serde_json::json!({"members":[
+            {"id":"123","type":"USER","status":"ACTIVE"},
+            {"id":"124","type":"USER","status":"SUSPENDED"},
+            {"id":"125","type":"GROUP","status":"ACTIVE"},
+            {"id":"126","type":"USER"},
+            {"id":"alias@example.org","type":"USER","status":"ACTIVE"}
+        ], "nextPageToken":"next"}))
+        .unwrap();
+        assert_eq!(page.next.as_deref(), Some("next"));
+        assert_eq!(
+            page.members
+                .into_iter()
+                .filter(GroupMember::active_user)
+                .map(|m| m.id)
+                .collect::<Vec<_>>(),
+            ["123"]
+        );
+    }
+
+    #[test]
     fn verify_google_claims_and_key_binding() {
         let output = std::process::Command::new("node")
             .arg("-e")
@@ -309,5 +330,80 @@ mod tests {
                 .verify(valid, Keys { keys: vec![] }, "unique")
                 .is_err()
         );
+    }
+}
+
+#[derive(Deserialize)]
+struct GroupPage {
+    #[serde(default)]
+    members: Vec<GroupMember>,
+    #[serde(rename = "nextPageToken")]
+    next: Option<String>,
+}
+#[derive(Deserialize)]
+struct GroupMember {
+    id: String,
+    #[serde(rename = "type")]
+    kind: String,
+    status: Option<String>,
+}
+
+impl GroupMember {
+    fn active_user(&self) -> bool {
+        self.kind == "USER" && self.status.as_deref() == Some("ACTIVE") && valid_subject(&self.id)
+    }
+}
+
+impl Google {
+    // Workspace Directory API with a separate offline, read-only permission.
+    // The OIDC login and the group membership both use the immutable user ID.
+    pub(super) async fn members(
+        &self,
+        refresh: &str,
+        group: &str,
+    ) -> Result<std::collections::HashSet<String>> {
+        #[derive(Deserialize)]
+        struct Access {
+            access_token: String,
+        }
+        let client = reqwest::Client::builder()
+            .https_only(true)
+            .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(5))
+            .build()
+            .map_err(|_| Error::Unavailable)?;
+        let token: Access = json(client.post("https://oauth2.googleapis.com/token").form(&[
+            ("client_id", self.client_id.as_str()),
+            ("client_secret", self.client_secret.as_str()),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", refresh),
+        ]))
+        .await?;
+        let url = format!("https://admin.googleapis.com/admin/directory/v1/groups/{group}/members");
+        let mut ids = std::collections::HashSet::new();
+        let mut page = None;
+        for _ in 0..50 {
+            let mut req = client.get(&url).bearer_auth(&token.access_token).query(&[
+                ("maxResults", "100"),
+                ("fields", "nextPageToken,members(id,type,status)"),
+            ]);
+            if let Some(key) = page {
+                req = req.query(&[("pageToken", key)]);
+            }
+            let result: GroupPage = json(req).await?;
+            ids.extend(
+                result
+                    .members
+                    .into_iter()
+                    .filter(GroupMember::active_user)
+                    .map(|m| m.id),
+            );
+            page = result.next;
+            if page.is_none() {
+                return Ok(ids);
+            }
+        }
+        Err(Error::Unavailable)
     }
 }

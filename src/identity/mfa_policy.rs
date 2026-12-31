@@ -56,7 +56,8 @@ impl Policy {
         Ok(self.administrators.contains(&id)
             || self.purchase_approvers.contains(&id)
             || grants.iter().filter(|g| g.account == account).any(|g| {
-                self.roles.contains(&g.role)
+                g.role_mfa
+                    || self.roles.contains(&g.role)
                     || (g.role == Role::Member
                         && g.scope
                             .strip_prefix("app:")
@@ -137,6 +138,9 @@ mod tests {
             scope: scope.into(),
             role,
             policy: String::new(),
+            product_role: None,
+            directory_rule: None,
+            role_mfa: false,
         };
         let grants = [
             binding(Role::Viewer, "local/unit"),

@@ -39,7 +39,7 @@
     const {id: binding, scope, team, role} = assignment;
     const node = element("article", "", "card");
     const head = element("div", "", "row");
-    head.append(element("span", team, "kicker"), element("span", role, "badge"));
+    head.append(element("span", team, "kicker"), element("span", assignment.product_role || role, "badge"));
     const detail = element("div", "", "team-detail");
     const status = element("p");
     status.setAttribute("role", "status");

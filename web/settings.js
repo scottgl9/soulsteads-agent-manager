@@ -91,7 +91,7 @@ window.ManagerSettings = (() => {
       status.textContent = "Checking assignments…";
       try {
         if (change) await api("team-access", change);
-        const {accounts, targets, applications, bindings} = await api("team-access");
+        const {accounts, targets, applications, bindings, authorization} = await api("team-access");
         targets.push(...applications);
         if (!panel.isConnected) return;
         const users = new Map(accounts.map(a => [a.id, a.username]));
@@ -122,10 +122,37 @@ window.ManagerSettings = (() => {
           directory.append(row);
         }
         content.append(directory);
+        const productOptions = (select, target) => {
+          select.replaceChildren();
+          for (const [key, mfa] of Object.entries(target?.roles || {})) {
+            select.add(new Option(key + (mfa ? " · MFA required" : ""), key));
+          }
+          select.disabled = !select.options.length;
+        };
         for (const g of bindings) {
           const target = targets.find(t => t.scope === g.scope && t.policy === g.policy);
-          const label = [users.get(g.account), g.team, g.scope, g.role].join(" · ");
+          const label = [users.get(g.account), g.team, g.scope, g.product_role || g.role].join(" · ");
           const row = box("row", text(label + (target ? "" : " · Needs review")));
+          if (g.directory_rule) {
+            const rule = authorization.groups.find(rule => rule.id === g.directory_rule);
+            row.append(text("From " + (rule ? rule.provider + " · " + rule.group_key : "directory")));
+            content.append(row);
+            continue;
+          }
+          if (target?.application && Object.keys(target.roles || {}).length && enabled.has(g.account)) {
+            const select = el("select");
+            select.setAttribute("aria-label", "New product role for " + label);
+            productOptions(select, target);
+            select.value = g.product_role || "";
+            const apply = btn("Change product role", () => {
+              if (confirm("Replace " + label + " with " + select.value + " and end this person's sessions?")) {
+                load({op:"set_product_role",binding:g.id,product_role:select.value});
+              }
+            });
+            apply.disabled = true;
+            select.onchange = () => { apply.disabled = !select.value || select.value === g.product_role; };
+            row.append(select, apply);
+          }
           if (target && !target.application && enabled.has(g.account)) {
             const select = el("select");
             select.setAttribute("aria-label", "New role for " + label);
@@ -157,6 +184,13 @@ window.ManagerSettings = (() => {
           form.append(label);
           return input;
         }
+        const providers = authorization?.providers || [];
+        const source = field("Assign to");
+        source.add(new Option("Individual account", "individual"));
+        for (const provider of providers) source.add(new Option(provider + " group", provider));
+        source.parentNode.hidden = !providers.length;
+        const group = field("Directory group", "input");
+        group.maxLength = 1024;
         const user = field("Team account");
         for (const a of accounts) if (a.enabled) user.add(new Option(a.username,a.id));
         const team = field("Team ID", "input");
@@ -167,29 +201,104 @@ window.ManagerSettings = (() => {
         const role = field("Role");
         for (const [name, value] of serviceRoles) role.add(new Option(name, value));
         role.add(new Option("Member · sign-in only", "member"));
+        const productRole = field("Product role");
         resource.onchange = () => {
           const target = targets[resource.selectedIndex];
           role.options[0].disabled = role.options[1].disabled = Boolean(target?.application);
           role.options[2].disabled = !target?.control;
           role.options[3].disabled = !target?.application;
           role.value = target?.application ? "member" : "viewer";
+          productOptions(productRole, target);
+          productRole.parentNode.hidden = productRole.disabled;
+          role.parentNode.hidden = !productRole.disabled;
         };
         resource.onchange();
         const grant = el("button", "Assign role", "primary");
+        source.onchange = () => {
+          group.disabled = source.value === "individual";
+          user.disabled = !group.disabled;
+          group.parentNode.hidden = group.disabled;
+          user.parentNode.hidden = user.disabled;
+          group.placeholder = source.value === "google" ? "Workspace group ID" : "Full group DN";
+          grant.textContent = group.disabled ? "Assign role" : "Map group";
+        };
+        source.onchange();
         grant.type = "submit";
         form.append(grant);
         form.onsubmit = event => {
           event.preventDefault();
           const target = targets[resource.selectedIndex];
-          if (!confirm("Assign " + role.value + " on " + target.scope + " to " +
-            users.get(user.value) + " in " + team.value + "?")) return;
-          load({op:"grant",account:user.value,team:team.value,scope:target.scope,policy:target.policy,role:role.value});
+          const who = user.disabled ? source.value + " group " + group.value.trim() : users.get(user.value);
+          const product_role = productRole.disabled ? null : productRole.value;
+          if (!target || !who || !confirm("Assign " + (product_role || role.value) + " on " + target.scope +
+            " to " + who + " in " + team.value + "?")) return;
+          const assignment = {team:team.value,scope:target.scope,policy:target.policy,role:role.value,product_role};
+          load(user.disabled ? {...assignment,op:"map_group",provider:source.value,group:group.value.trim()} :
+            {...assignment,op:"grant",account:user.value});
         };
-        if (user.options.length && targets.length) content.append(form);
+        if ((user.options.length || providers.length) && targets.length) content.append(form);
         else content.append(text("Add an enabled account and a local resource or application to assign roles."));
+        if (authorization && (providers.length || authorization.groups.length)) {
+          const info = authorization;
+          const section = box("card", el("h3","Directory groups"),
+            text("Refresh runs every minute. Direct assignments take precedence. Conflicting group assignments deny access."));
+          for (const rule of info.groups) {
+            const label = [rule.provider, rule.group_key, rule.team, rule.scope, rule.product_role || rule.role].join(" · ");
+            section.append(box("row", text(label), btn("Remove mapping", () => {
+              if (confirm("Remove " + label + " and end affected sessions?")) load({op:"unmap_group",id:rule.id});
+            })));
+          }
+          section.append(text("Last refresh · " + (info.checked_at || "Pending") + " · Failed scopes " +
+            info.failures + " · Conflicting grants " + info.conflicts), btn("Sync groups now", () => load({op:"sync_groups"})));
+          content.append(section);
+        }
+        const gateways = applications.filter(a => a.workloads);
+        if (authorization && (gateways.length || authorization.workloads.length)) {
+          const section = box("card",el("h3","Agents and services"),
+            text("Register a Gateway mTLS certificate and the exact routes it can use. Gateway policy and approvals still apply."));
+          for (const w of authorization.workloads) {
+            const label = [w.kind, w.agent, w.team, w.client_id, w.routes.join(", ")].join(" · ");
+            section.append(box("row",text(label),el("code",w.fingerprint),btn("Revoke identity", () => {
+              if (confirm("Revoke " + label + " and deny its next request?")) load({op:"revoke_workload",id:w.id});
+            })));
+          }
+          if (gateways.length) {
+            const form = el("form",null,"row");
+            const input = (caption, choices) => {
+              const field = el(choices ? "select" : "input");
+              field.required = true;
+              field.setAttribute("aria-label",caption);
+              for (const item of choices || []) field.add(new Option(item,item));
+              const label = el("label",caption);
+              label.append(field);
+              form.append(label);
+              return field;
+            };
+            const gateway = input("Gateway client",gateways.map(a => a.scope.slice(4)));
+            const team = input("Workload team");
+            const kind = input("Identity type",["agent","service"]);
+            const agent = input("Gateway workload name");
+            const pin = input("Certificate fingerprint (SHA-256)");
+            pin.pattern = "[a-fA-F0-9]{64}";
+            const routes = input("Allowed routes (comma separated)");
+            const submit = el("button","Register identity","primary");
+            submit.type = "submit";
+            form.append(submit);
+            form.onsubmit = event => {
+              event.preventDefault();
+              const allowed = routes.value.split(",").map(r => r.trim());
+              if (confirm("Register " + agent.value + " on " + gateway.value + " for " + allowed.join(", ") + "?")) {
+                load({op:"register_workload",client_id:gateway.value,team:team.value,kind:kind.value,
+                  agent:agent.value,fingerprint:pin.value.toLowerCase(),routes:allowed});
+              }
+            };
+            section.append(form);
+          }
+          content.append(section);
+        }
         status.textContent = change ? "Access updated." : "";
       } catch (e) {
-        status.textContent = e.message === "409" ? "Access changed or assignments conflict. Refresh and check the current roles."
+        status.textContent = e.message === "409" ? "Sign in again if your session is older than five minutes. Access changed or assignments conflict. Refresh and check the current roles."
           : "Could not verify access. Refresh before making another change.";
       } finally { reload.disabled = false; }
     }

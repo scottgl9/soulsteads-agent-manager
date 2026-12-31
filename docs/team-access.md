@@ -49,7 +49,7 @@ Supply the following fields. Replace the host and password in the private file. 
 }
 ```
 
-For a version 1 or 2 schema, [upgrade the store](federated-login.md#upgrade-an-earlier-team-database) first. For a new installation, initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
+For a version 1, 2 or 3 schema, [upgrade the store](federated-login.md#upgrade-an-earlier-team-database) first. For a new installation, initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" init

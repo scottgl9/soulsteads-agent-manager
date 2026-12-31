@@ -34,7 +34,7 @@ A managed product must persist its selected mode and issuer in protected local c
 soulsteads-agent-manager team "$ROOT" grant "$ACCOUNT_ID" engineering member app:workboard-studio
 ```
 
-This grants product sign-in only. A service Operator grant cannot issue a product login. One application instance belongs to a single team at a time. Provision separate instances for separate teams. A changed callback or secret digest requires reviewing and replacing affected grants.
+For a client without a role catalog this grants product sign-in only. Clients with a catalog require [a named role](managed-authorization.md). A service Operator grant cannot issue a product login. One application instance belongs to a single team at a time. Provision separate instances for separate teams. A changed callback or secret digest requires reviewing and replacing affected grants.
 
 ## Implement the product adapter
 
@@ -62,7 +62,8 @@ Use direct, server-to-server HTTPS POST requests to Manager. Require verified TL
 | Path | Additional form fields | Successful JSON result |
 | --- | --- | --- |
 | `/api/identity/token` | `grant_type=authorization_code`, `redirect_uri`, `code`, `code_verifier` | `access_token`, `token_type`, `expires_in` in seconds |
-| `/api/identity/introspect` | `token` | `active` plus `iss`, `aud`, `sub`, `team`, `exp` for a live grant |
+| `/api/identity/introspect` | `token`, optional `role_protocol=1` | `active` plus `iss`, `aud`, `sub`, `team`, `exp` for a live grant. A named grant also returns `product_role` and requires the protocol flag. |
+| `/api/identity/workload` | `agent`, `fingerprint` | `id`, `iss`, `aud`, `team`, `kind`, `agent`, `fingerprint`, `routes` for a registered Gateway workload |
 | `/api/identity/revoke` | `token` | Empty JSON object |
 
 Keep the opaque access token in protected backend session storage. Limit the browser cookie to the product. Access lasts at most 15 minutes and cannot outlive the one-hour Manager session. There is no refresh token. Start another authorization flow when it expires.

@@ -29,7 +29,8 @@ delete process.env.TEAM_LDAP_PASSWORD;
 delete process.env.FORGE_TEST_DATABASE_URL;
 assert.ok((!ldapId && !ldapPassword) || (ldapId && ldapPassword),
   "Set both TEAM_LDAP_UUID and TEAM_LDAP_PASSWORD for the disposable ivy user");
-const options={boardOnly,consoles:names,ownerSignout:process.argv.includes("--owner-signout"),
+const productRoles=process.argv.includes("--product-roles");
+const options={productRoles,boardOnly,consoles:names,ownerSignout:process.argv.includes("--owner-signout"),
   login:ldapId?"ldaps":"password",totp:process.argv.includes("--totp"),browserTls:"fixture-exception"};
 const receipt=require("./managed-lineup-provenance.cjs").observe({
   binaries,manager,board,chat,fixture,boardOnly,names,expectedPath,options
@@ -118,7 +119,7 @@ async function test(){
   for(const p of products) clients.push({client_id:p.name+suffix,product_origin:p.origin,
     client_secret:randomBytes(32).toString("base64url")});
   const applications=clients.map(c=>({client_id:c.client_id,redirect_uri:c.product_origin+"/auth/manager/callback",
-    secret_sha256:createHash("sha256").update(c.client_secret).digest("hex")}));
+    ...(productRoles?{roles:{assigned:false}}:{}),secret_sha256:createHash("sha256").update(c.client_secret).digest("hex")}));
   save("key",randomBytes(32).toString("hex"));
   save("node.toml","id='local'\n[[resource]]\nid='board'\nkind='workboard'\npath='/test'\n");
   save("fleet.toml","[[machine]]\nid='local'\nlocal='"+join(root,"node.toml")+"'\n");
@@ -140,9 +141,9 @@ async function test(){
   }
   const id=JSON.parse(cli("access")).accounts.find(a=>a.username===username).id;
   for(const [i,c] of clients.entries()){
-    cli("grant",id,"alpha","member","app:"+c.client_id);
+    cli("grant",id,"alpha","member","app:"+c.client_id,...(productRoles?["--product-role","assigned"]:[]));
     save((i===0?"humans":i===1?"work":products[i-2].name)+"/manager-auth.json",{...c,manager_origin:mgr,issuer:profile.audience,
-      team:"alpha",ca_pem,principals:[{subject:id,account:i===0?"alex":i===1?"fixture-owner":products[i-2].account}]});
+      team:"alpha",ca_pem,principals:[{subject:id,...(productRoles?{role:"assigned"}:{}),account:i===0?"alex":i===1?"fixture-owner":products[i-2].account}]});
   }
   const team= start(manager,["serve",root,"--port",String(ma.port)],{SOULSTEADS_MANAGER_HTTPS_ORIGIN:mgr});
   const human=["--human-auth-dir",join(root,"humans")];
