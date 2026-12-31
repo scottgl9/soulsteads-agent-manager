@@ -212,7 +212,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
   const wanted = s => s.operations.includes("read") && !privateViews.has(s.view) &&
     (cards.has(s.view) ||
      (cards.has("activity") && ["report","workboard","forge","router"].includes(s.kind)) ||
-     (cards.has("reviews") && ["report","harness"].includes(s.kind)) ||
+     (cards.has("reviews") && ["report","harness","forge"].includes(s.kind)) ||
      (cards.has("performance") && ["report","workboard","harness","router"].includes(s.kind)));
   function refresh() {
     chooseScope();
@@ -378,7 +378,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         const result = readings.get(s);
         const data = result?.data;
         const direct = s.view === id;
-        const review = id === "reviews" && data?.reviews?.length;
+        const review = id === "reviews" && (data?.reviews?.length || data?.reviews_unavailable);
         const metric = id === "performance" && Object.keys(data?.metrics || {}).length;
         if (!direct && !review && !metric) continue;
         area.append(sourceLine(s));
@@ -429,6 +429,8 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
           } else area.append(label);
         }
         if (columns.size) area.append(box("widget-columns", ...columns.values()));
+        if (id === "reviews" && data.reviews_unavailable)
+          area.append(el("small", "Forge approvals unavailable. Check the workflow in Forge."));
         if (id === "reviews") for (const row of data.reviews || []) {
           if (row.expires && row.expires <= Date.now()) continue;
           const reviewLine = line(row.title, row.detail + (row.expires ? " · Expires " + stamp(row.expires) : ""), row.state);

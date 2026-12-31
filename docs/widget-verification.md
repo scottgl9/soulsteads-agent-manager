@@ -22,7 +22,7 @@ to absolute paths to include each additional test.
 | Agent Home | `SOULSTEADS_BIN` for the Home CLI | A new offline Home reports its name and runtime. |
 | Skillstore | `SKILLSTORE_BIN` for the native registry CLI | A private registry publishes a reviewed test skill and reports its version. |
 | Agent Computer | `COMPUTER_BIN` for `agent-computer` and `COMPUTER_FIXTURE` for Computer's `tests/fake-chromium.py` | The MCP process starts its real HTTP viewer. The test supplies a local container command fixture and synthetic browser frames. Idle and active states stay distinct. |
-| Forge | `FORGE_BIN` for `soulsteads-forge` and `PG_BIN` | A single echo workflow finishes. Inspecting its steps neither discloses the private result nor creates another run. |
+| Forge | `FORGE_BIN` for `soulsteads-forge` and `PG_BIN` | An echo workflow finishes. A second workflow waits for approval and is cancelled in Forge. Its request disappears from the inbox. Inspecting either run keeps results private and creates no additional runs. |
 | Hindsight | `HINDSIGHT_BIN` for `hindsight-api` from `hindsight-api-slim==1.4.1` and `PG_BIN` | Two banks receive distinct test data. Browse and recall return only the selected bank. Uses a synthetic local TEI embedding endpoint with the LLM disabled. |
 | Hermes | `HERMES_PYTHON` for the Hermes v1.1.2 Python environment | A disposable profile creates a session using the Hermes store. Its read-only report shows usage and omits the private prompt and working directory. |
 | Suite | `SUITE_CHANNELS` for the suite's `data/install-channels.json` | Manager's local Platform files match its component manifest. The release pin and installation status stay separate. |

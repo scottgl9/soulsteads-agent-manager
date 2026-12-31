@@ -116,6 +116,18 @@ class WidgetTest(unittest.TestCase):
         self.assertIn("queued 0", str(data))
         self.assertIn("tokens/s unknown", str(data))
 
+    def test_forge_reviews_match_only_current_authorized_runs(self):
+        p = fixture("forge", work_id="build")
+        row = dict(title="Confirm release", state="pending", actionable=True, run_id="r",
+                   description="sensitive", note="sensitive", expires_ms=None)
+        p.http = Mock(return_value={"result": {"approvals": [
+            row, dict(row, run_id="other"), dict(row, actionable=False),
+            dict(row, state="approved"), dict(row, expires_ms=1)]}})
+        reviews = p.forge_reviews({"r": "build"})
+        self.assertEqual(len(reviews), 1)
+        self.assertNotIn("sensitive", str(reviews))
+        self.assertEqual(reviews[0]["title"], "Confirm release")
+
     def test_inspection_rechecks_scope_and_projects_metadata(self):
         p = fixture("forge", work_id="build")
         p.http = Mock(side_effect=[

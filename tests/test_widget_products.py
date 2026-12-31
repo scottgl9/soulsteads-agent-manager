@@ -397,6 +397,11 @@ esac
                     "definition": {"type": "workflow", "input": {"steps": [
                         {"id": "first", "action": {"type": "echo", "input": {"text": "private"}}}
                     ]}}}]}
+                definition["work"].append({"id": "gated", "enabled": True,
+                    "definition": {"type": "workflow", "input": {"steps": [
+                        {"id": "gate", "action": {"type": "approval", "input": {
+                            "title": "Check deployment", "description": "private", "timeout_seconds": 90}}}
+                    ]}}})
                 self.run_cli(*cli, "definitions", "import", self.file("sample.json", definition), **env)
                 self.run_cli(*cli, "workflows", "run", "example", "--key", "example-one",
                              "--wait", "--timeout", "30", "--json", **env)
@@ -407,6 +412,28 @@ esac
                 self.assertTrue(details["items"])
                 self.assertNotIn("private", json.dumps(details))
                 self.assertEqual(len([item for item in query()["items"] if "run" in item]), 1)
+
+                self.run_cli(*cli, "workflows", "run", "gated", "--key", "hold-one", "--json", **env)
+                gate = self.source("forge", addr, work_id="gated")
+                for _ in range(60):
+                    pending = gate()
+                    if pending.get("reviews"):
+                        break
+                    time.sleep(.1)
+                self.assertEqual(pending["reviews"][0]["title"], "Check deployment")
+                self.assertNotIn("private", json.dumps(pending))
+                self.assertFalse(query().get("reviews"))
+                run = pending["items"][0]["run"]
+                self.run_cli(*cli, "runs", "cancel", run, **env)
+                for _ in range(60):
+                    stopped = gate()
+                    if stopped["items"][0]["state"] == "CANCELLED":
+                        break
+                    time.sleep(.1)
+                self.assertEqual(stopped["items"][0]["state"], "CANCELLED")
+                self.assertFalse(stopped.get("reviews"))
+                gate("inspect", run=run)
+                self.assertEqual([r["run"] for r in gate()["items"] if "run" in r], [run])
 
 
 if __name__ == "__main__":
