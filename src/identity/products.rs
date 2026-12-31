@@ -181,16 +181,29 @@ impl Service {
         let access = opaque();
         let (_permit, db) = self.client().await?;
         // Atomic consumption. A code cannot be redeemed twice, even concurrently.
-        let row=db.query_opt("UPDATE product_access p SET digest=$1,challenge=NULL,
+        let row = db
+            .query_opt(
+                "UPDATE product_access p SET digest=$1,challenge=NULL,
              expires_at=least(s.expires_at,clock_timestamp()+interval '15 minutes')
              FROM sessions s,accounts a,bindings b
              WHERE p.digest=$2 AND p.challenge=$3 AND p.expires_at>clock_timestamp()
              AND s.digest=p.session_digest AND s.audience=$4 AND s.expires_at>clock_timestamp()
-             AND a.id=s.account AND a.enabled AND a.revision=s.revision AND (a.ldap_uuid IS NULL OR $7)
+             AND a.id=s.account AND a.enabled AND a.revision=s.revision AND s.provider_tag=$7
              AND b.id=p.binding AND b.role='member' AND b.account=a.id
              AND b.audience=$4 AND b.scope=$5 AND b.policy=$6
              RETURNING floor(extract(epoch FROM p.expires_at-clock_timestamp()))::int",
-            &[&hash(&access),&hash(&input.code),&challenge,&self.cfg.audience,&app.scope(),&app.policy(),&self.cfg.openldap.is_some()]).await?.ok_or(Error::Denied)?;
+                &[
+                    &hash(&access),
+                    &hash(&input.code),
+                    &challenge,
+                    &self.cfg.audience,
+                    &app.scope(),
+                    &app.policy(),
+                    &self.cfg.provider_tag(),
+                ],
+            )
+            .await?
+            .ok_or(Error::Denied)?;
         Ok(
             json!({"access_token":access,"token_type":"Bearer","expires_in":row.try_get::<_,i32>(0)?}),
         )
@@ -212,17 +225,18 @@ impl Service {
              JOIN accounts a ON a.id=s.account JOIN bindings b ON b.id=p.binding
              WHERE p.digest=$1 AND p.challenge IS NULL AND p.expires_at>clock_timestamp()
              AND s.audience=$2 AND s.expires_at>clock_timestamp() AND a.revision=s.revision
-             AND a.enabled AND (a.ldap_uuid IS NULL OR $5) AND b.account=a.id
+             AND a.enabled AND s.provider_tag=$5 AND b.account=a.id
              AND b.audience=$2 AND b.scope=$3 AND b.policy=$4 AND b.role='member'",
                 &[
                     &key,
                     &self.cfg.audience,
                     &app.scope(),
                     &app.policy(),
-                    &self.cfg.openldap.is_some(),
+                    &self.cfg.provider_tag(),
                 ],
             )
             .await?;
+        self.finish_check(db);
         match row {
             Some(r) => Ok(
                 json!({"active":true,"iss":self.cfg.audience,"aud":app.client_id,

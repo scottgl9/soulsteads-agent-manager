@@ -14,9 +14,13 @@ use uuid::Uuid;
 
 pub(crate) struct Service {
     pub(super) cfg: Config,
+    pub(super) flows: super::google::Flows,
     dummy_hash: String,
     slots: Semaphore,
-    auth: Arc<Semaphore>,
+    // Reuse authenticated connections, never an authorization decision.
+    // Only completed, non-transactional introspections return a connection.
+    idle_checks: Mutex<Vec<(Instant, Client)>>,
+    pub(super) auth: Arc<Semaphore>,
     attempts: Mutex<Attempts>,
 }
 #[derive(Default)]
@@ -115,8 +119,10 @@ impl Service {
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             cfg,
+            flows: Default::default(),
             dummy_hash,
             slots: Semaphore::new(12),
+            idle_checks: Mutex::default(),
             auth: Arc::new(Semaphore::new(3)),
             attempts: Mutex::default(),
         })
@@ -126,9 +132,26 @@ impl Service {
     }
     pub(super) async fn client(&self) -> Result<(tokio::sync::SemaphorePermit<'_>, Client)> {
         let permit = self.slots.try_acquire().map_err(|_| Error::Busy)?;
-        let client = self.cfg.connect().await?;
+        let cached = {
+            let mut idle = self.idle_checks.lock().map_err(|_| Error::Unavailable)?;
+            idle.retain(|(at, db)| at.elapsed() < Duration::from_secs(60) && !db.is_closed());
+            idle.pop()
+        };
+        let client = if let Some((_, client)) = cached {
+            Config::verify_role(&client).await?;
+            client
+        } else {
+            self.cfg.connect().await?
+        };
         self.cfg.check_store(&client).await?;
         Ok((permit, client))
+    }
+    pub(super) fn finish_check(&self, db: Client) {
+        if let Ok(mut idle) = self.idle_checks.lock()
+            && idle.len() < 12
+        {
+            idle.push((Instant::now(), db));
+        }
     }
     pub async fn refused(&self, account: &str, event_name: &str) -> Result<()> {
         let (_permit, mut client) = self.client().await?;
@@ -178,6 +201,9 @@ impl Service {
             );
         }
         Ok(())
+    }
+    pub fn google_enabled(&self) -> bool {
+        self.cfg.google.is_some()
     }
     pub fn has_products(&self) -> bool {
         !self.cfg.applications.is_empty()
@@ -277,20 +303,27 @@ impl Service {
             .map_err(|_| Error::Busy)?;
         let (_slot, mut client) = self.client().await?;
         let row = client.query_opt(
-            "SELECT id,revision,password_hash,ldap_uuid FROM accounts WHERE username=$1 AND enabled",
+            "SELECT id,revision,password_hash,ldap_uuid,ad_guid FROM accounts WHERE username=$1 AND enabled",
             &[&username],
         ).await?;
-        let (id, revision, hash, ldap) = match row {
+        let (id, revision, hash, ldap, ad) = match row {
             Some(r) => (
                 r.try_get::<_, String>(0)?,
                 r.try_get::<_, i64>(1)?,
                 r.try_get::<_, Option<String>>(2)?,
                 r.try_get::<_, Option<String>>(3)?,
+                r.try_get::<_, Option<String>>(4)?,
             ),
-            None => (String::new(), 0, None, None),
+            None => (String::new(), 0, None, None, None),
         };
-        let verified = if let Some(uuid) = ldap {
-            let dir = self.cfg.openldap.as_ref().ok_or(Error::Denied)?;
+        let verified = if let Some(uuid) = ldap.or_else(|| ad.clone()) {
+            let dir = if ad.is_some() {
+                &self.cfg.active_directory
+            } else {
+                &self.cfg.openldap
+            }
+            .as_ref()
+            .ok_or(Error::Denied)?;
             timeout(
                 Duration::from_secs(5),
                 dir.verify(&username, &password, &uuid),
@@ -298,14 +331,39 @@ impl Service {
             .await
             .map_err(|_| Error::Unavailable)??
         } else {
+            let local = hash.is_some();
             let encoded = hash.unwrap_or_else(|| self.dummy_hash.clone());
             tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                crate::owner::verify_password(&encoded, &password).unwrap_or(false)
+                crate::owner::verify_password(&encoded, &password).unwrap_or(false) && local
             })
             .await
             .map_err(|_| Error::Unavailable)?
         };
+        self.issue(&mut client, id, revision, verified).await
+    }
+
+    pub(super) async fn google_session(&self, subject: &str) -> Result<Value> {
+        let (_permit, mut client) = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id,revision FROM accounts WHERE enabled AND google_sub=$1",
+                &[&subject],
+            )
+            .await?;
+        let (id, revision) = match row {
+            Some(row) => (row.try_get(0)?, row.try_get(1)?),
+            None => (String::new(), 0),
+        };
+        self.issue(&mut client, id, revision, true).await
+    }
+    async fn issue(
+        &self,
+        client: &mut Client,
+        id: String,
+        revision: i64,
+        verified: bool,
+    ) -> Result<Value> {
         let tx = client.transaction().await?;
         // A reset, reassignment or suspension while a password is being checked invalidates that proof.
         let current = tx
@@ -343,9 +401,15 @@ impl Service {
             SELECT digest FROM sessions WHERE account=$1 AND audience=$2 ORDER BY expires_at DESC OFFSET 7)",
             &[&id,&self.cfg.audience]).await?;
         tx.execute(
-            "INSERT INTO sessions(digest,audience,account,revision,expires_at)
-            VALUES ($1,$2,$3,$4,clock_timestamp()+interval '1 hour')",
-            &[&digest(&token)?, &self.cfg.audience, &id, &revision],
+            "INSERT INTO sessions(digest,audience,account,revision,provider_tag,expires_at)
+            VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour')",
+            &[
+                &digest(&token)?,
+                &self.cfg.audience,
+                &id,
+                &revision,
+                &self.cfg.provider_tag(),
+            ],
         )
         .await?;
         event(&tx, &self.cfg, &id, "login", Some(&id)).await?;
@@ -358,17 +422,15 @@ impl Service {
         let tx = client.transaction().await?;
         let row = tx
             .query_opt(
-                "SELECT a.id,a.username,a.ldap_uuid IS NOT NULL FROM accounts a JOIN sessions s
+                "SELECT a.id,a.username FROM accounts a JOIN sessions s
             ON s.account=a.id AND s.revision=a.revision WHERE s.digest=$1 AND s.audience=$2
-            AND a.enabled AND s.expires_at>clock_timestamp() FOR SHARE OF a,s",
-                &[&digest(token)?, &self.cfg.audience],
+            AND s.provider_tag=$3 AND a.enabled AND s.expires_at>clock_timestamp() FOR SHARE OF a,s",
+                &[&digest(token)?, &self.cfg.audience,&self.cfg.provider_tag()],
             )
             .await?
             .ok_or(Error::Denied)?;
         let id: String = row.try_get(0)?;
-        if row.try_get::<_, bool>(2)? && self.cfg.openldap.is_none() {
-            return Err(Error::Denied);
-        }
+
         let grants = bindings(&tx, &self.cfg, Some(&id)).await?;
         if grants.is_empty() {
             return Err(Error::Denied);

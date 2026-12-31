@@ -19,6 +19,8 @@ pub(super) struct Config {
     pub applications: Vec<super::products::Application>,
     postgres: PostgresProfile,
     pub openldap: Option<Directory>,
+    pub active_directory: Option<Directory>,
+    pub google: Option<super::google::Google>,
 }
 
 #[derive(Deserialize)]
@@ -27,6 +29,7 @@ pub(super) struct Directory {
     url: url::Url,
     people_dn: String,
     ca_pem: Option<String>,
+    upn_suffix: Option<String>,
 }
 
 fn tls(pem: Option<&str>) -> Result<ClientConfig> {
@@ -73,14 +76,49 @@ impl Config {
         config.postgres.validate().map_err(|_| Error::Invalid)?;
         if let Some(directory) = &config.openldap {
             directory.validate()?;
+            if directory.upn_suffix.is_some() {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(ad) = &config.active_directory {
+            ad.validate()?;
+            if !ad.upn_suffix.as_deref().is_some_and(super::google::domain) {
+                return Err(Error::Invalid);
+            }
+        }
+        if let Some(google) = &config.google {
+            google.validate()?;
         }
         Ok(config)
     }
 
+    pub fn provider_tag(&self) -> String {
+        use sha2::{Digest, Sha256};
+        let profile = |d: &Directory| {
+            format!(
+                "{}\0{}\0{}\0{}",
+                d.url,
+                d.people_dn,
+                d.upn_suffix.as_deref().unwrap_or_default(),
+                d.ca_pem.as_deref().unwrap_or_default()
+            )
+        };
+        format!(
+            "{:x}",
+            Sha256::digest(format!(
+                "{:?}",
+                (
+                    self.openldap.as_ref().map(profile),
+                    self.active_directory.as_ref().map(profile),
+                    self.google.as_ref().map(|g| g.identity())
+                )
+            ))
+        )
+    }
     pub async fn check_store(&self, client: &Client) -> Result<()> {
         client
             .query_one(
-                "SELECT 1 FROM schema_version WHERE version=1 AND audience=$1",
+                "SELECT 1 FROM schema_version WHERE version=2 AND audience=$1",
                 &[&self.audience],
             )
             .await?;
@@ -102,6 +140,11 @@ impl Config {
         tokio::spawn(async move {
             let _ = conn.await;
         });
+        Self::verify_role(&client).await?;
+        Ok(client)
+    }
+
+    pub(super) async fn verify_role(client: &Client) -> Result<()> {
         client
             .query_one(
                 "SELECT 1 FROM pg_roles WHERE rolname = current_user
@@ -111,7 +154,7 @@ impl Config {
                 &[],
             )
             .await?;
-        Ok(client)
+        Ok(())
     }
 }
 
@@ -139,7 +182,11 @@ impl Directory {
             return Ok(false);
         }
         // No service bind, directory search filter from the client or anonymous bind.
-        let dn = format!("uid={},{}", ldap3::dn_escape(username), self.people_dn);
+        let ad = self.upn_suffix.is_some();
+        let dn = match &self.upn_suffix {
+            None => format!("uid={},{}", ldap3::dn_escape(username), self.people_dn),
+            Some(suffix) => format!("{username}@{suffix}"),
+        };
         let settings = LdapConnSettings::new().set_config(Arc::new(tls(self.ca_pem.as_deref())?));
         let (connection, mut ldap) = LdapConnAsync::with_settings(settings, self.url.as_str())
             .await
@@ -155,8 +202,21 @@ impl Directory {
             if bind.rc != 0 {
                 return Ok(false);
             }
+            let (base, scope, filter, attribute) = if ad {
+                (
+                    &self.people_dn,
+                    Scope::Subtree,
+                    format!(
+                        "(&(objectClass=user)(userPrincipalName={}))",
+                        ldap3::ldap_escape(&dn)
+                    ),
+                    "objectGUID",
+                )
+            } else {
+                (&dn, Scope::Base, "(objectClass=*)".into(), "entryUUID")
+            };
             let (entries, _) = ldap
-                .search(&dn, Scope::Base, "(objectClass=*)", vec!["entryUUID"])
+                .search(base, scope, &filter, vec![attribute])
                 .await
                 .and_then(|result| result.success())
                 .map_err(|_| Error::Unavailable)?;
@@ -164,6 +224,9 @@ impl Directory {
                 return Ok(false);
             }
             let entry = SearchEntry::construct(entries.into_iter().next().unwrap());
+            if ad {
+                return Ok(ad_matches(&entry, expected));
+            }
             Ok(entry.attrs.iter().any(|(key, values)| {
                 key.eq_ignore_ascii_case("entryUUID")
                     && values.len() == 1
@@ -176,9 +239,50 @@ impl Directory {
     }
 }
 
+// AD stores the first three objectGUID fields in little-endian order.
+// ldap3 returns valid UTF-8 bytes in attrs even for a binary attribute.
+fn ad_matches(entry: &SearchEntry, expected: &str) -> bool {
+    let mut values = entry
+        .bin_attrs
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("objectGUID"))
+        .flat_map(|(_, v)| v.iter().map(Vec::as_slice))
+        .chain(
+            entry
+                .attrs
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case("objectGUID"))
+                .flat_map(|(_, v)| v.iter().map(String::as_bytes)),
+        );
+    let Some(bytes) = values.next() else {
+        return false;
+    };
+    values.next().is_none()
+        && uuid::Uuid::from_slice_le(bytes).is_ok_and(|g| g.to_string() == expected)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ad_guid_uses_directory_byte_order_and_one_value() {
+        let id = uuid::Uuid::new_v4();
+        let mut entry = SearchEntry {
+            dn: "cn=test".into(),
+            attrs: Default::default(),
+            bin_attrs: Default::default(),
+        };
+        entry
+            .bin_attrs
+            .insert("objectGUID".into(), vec![id.to_bytes_le().to_vec()]);
+        assert!(ad_matches(&entry, &id.to_string()));
+        assert!(!ad_matches(&entry, &uuid::Uuid::new_v4().to_string()));
+        entry
+            .attrs
+            .insert("objectguid".into(), vec!["second".into()]);
+        assert!(!ad_matches(&entry, &id.to_string()));
+    }
+
     #[test]
     fn only_dedicated_ldaps_endpoints() {
         for (uri, valid) in [
@@ -191,6 +295,7 @@ mod tests {
                 url: uri.parse().unwrap(),
                 people_dn: "ou=people,dc=test".into(),
                 ca_pem: None,
+                upn_suffix: None,
             };
             assert_eq!(dir.validate().is_ok(), valid);
         }

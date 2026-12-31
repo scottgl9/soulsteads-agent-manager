@@ -4,6 +4,7 @@
   let token = "", generation = 0;
   const https = location.protocol === "https:";
   const parameters = new URLSearchParams(location.search);
+  if (byId("google")) byId("google").href = "/auth/google/start" + location.search;
   function element(tag, text, cls) {
     const node = document.createElement(tag);
     if (text) node.textContent = text;

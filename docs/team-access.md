@@ -5,7 +5,7 @@ This guide covers the source build. Use a private test deployment before enablin
 ## Choose who owns sign-in
 
 - **Unmanaged** installations keep their existing local account setup. Manager requires no identity database, directory or extra service. Leave `team-access.json` absent.
-- **Managed** installations use Manager for human authentication. Manager checks passwords or OpenLDAP, stores assignments in PostgreSQL and revokes sessions. Each product must implement and explicitly enable the [managed sign-in contract](managed-sign-in.md). Enrolling a machine, adding an app URL or installing Manager does not change a product's login.
+- **Managed** installations use Manager for human authentication. Manager checks passwords, OpenLDAP, Active Directory or Google, stores assignments in PostgreSQL and revokes sessions. Each product must implement and explicitly enable the [managed sign-in contract](managed-sign-in.md). Enrolling a machine, adding an app URL or installing Manager does not change a product's login.
 
 The existing Manager owner administers access and retains recovery access. Never distribute the owner password or host API key to teammates. Keep the Manager listener on loopback. Use the existing [HTTPS origin setting](service.md) and a private TLS reverse proxy for network access. Preserve Host and Origin and exclude login requests, authorization codes and tokens from logs.
 
@@ -47,7 +47,7 @@ Supply the following fields. Replace the host and password in the private file. 
 }
 ```
 
-Initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
+For a previous version 1 schema, [upgrade the store](federated-login.md#upgrade-an-earlier-team-database) first. For a new installation, initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" init
@@ -101,7 +101,7 @@ Get the person's immutable `entryUUID` from your directory administrator. Provis
 soulsteads-agent-manager team "$ROOT" create ivy --ldap-entry-uuid "$ENTRY_UUID"
 ```
 
-Restart after changing the profile, then grant a role. Manager binds as the user and reads that entry's own `entryUUID`. Permit that base lookup in the directory ACL. No directory password is stored. A failed directory login cannot fall back to a local password. No automatic directory enrollment or group-role synchronization is enabled. AD and Google sign-in remain future integrations.
+Restart after changing the profile, then grant a role. Manager binds as the user and reads that entry's own `entryUUID`. Permit that base lookup in the directory ACL. No directory password is stored. A failed directory login cannot fall back to a local password. No automatic directory enrollment or group-role synchronization is enabled. See [Active Directory and Google](federated-login.md) for domain and Google Workspace enrollment.
 
 ## Revoke and review
 

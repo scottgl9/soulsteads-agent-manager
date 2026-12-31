@@ -22,7 +22,12 @@ pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route(
             "/team",
-            get(|| async { Html(include_str!("../../web/team.html")) }),
+            get(|State(app):State<App>| async move {
+                let google=if app.team.as_ref().is_some_and(Service::google_enabled) {
+                    r#"<p class="signin-help"><a id="google" href="/auth/google/start">Sign in with Google</a></p>"#
+                }else{""};
+                Html(include_str!("../../web/team.html").replace("<!-- google -->",google))
+            }),
         )
         .route(
             "/team.js",
@@ -33,6 +38,8 @@ pub(super) fn routes() -> Router<super::Server> {
                 )
             }),
         )
+        .route("/auth/google/start",get(google_start))
+        .route(crate::identity::google::CALLBACK,get(google_callback))
         .route("/api/identity/token", post(exchange))
         .route("/api/identity/introspect", post(introspect))
         .route("/api/identity/revoke", post(revoke))
@@ -368,4 +375,60 @@ async fn dispatch(app: &App, token: &str, id: Uuid, g: &Binding, intent: &Intent
     resource
         .control(&item, intent.action, &intent.revision)
         .await
+}
+
+const GOOGLE_FLOW: &str = "__Host-soulsteads-google";
+
+async fn google_start(State(app): State<App>, uri: axum::http::Uri) -> Result<Response, Code> {
+    let service = service(&app)?;
+    if !service.google_enabled() || app.direct_console {
+        return Err(Code::NOT_FOUND);
+    }
+    let (id, url) = service
+        .start_google(&app.origin, uri.query())
+        .map_err(Code::from)?;
+    super::desktop::with_cookie(
+        axum::response::Redirect::to(&url).into_response(),
+        format!("{GOOGLE_FLOW}={id}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=300"),
+    )
+}
+
+async fn google_callback(
+    State(app): State<App>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Result<Response, Code> {
+    let service = service(&app)?;
+    if !service.google_enabled() || app.direct_console {
+        return Err(Code::NOT_FOUND);
+    }
+    let mut ids = headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|h| h.to_str().ok())
+        .flat_map(|s| s.split(';'))
+        .filter_map(|p| p.trim().split_once('='))
+        .filter_map(|(k, v)| (k == GOOGLE_FLOW).then_some(v));
+    let id = ids
+        .next()
+        .filter(|id| crate::transport::valid_revision(id))
+        .ok_or(Code::UNAUTHORIZED)?;
+    if ids.next().is_some() {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let (destination,token)=match service.finish_google(&app.origin,id,uri.query().unwrap_or("")).await{
+        Ok(value)=>value,
+        Err(e)=>return Ok((Code::from(e),"Google sign-in could not be completed. Check your team assignment and return to /team.").into_response())
+    };
+    let mut response = with_cookie(
+        axum::response::Redirect::to(&destination).into_response(),
+        &token,
+    )?;
+    response.headers_mut().append(
+        "set-cookie",
+        axum::http::HeaderValue::from_static(
+            "__Host-soulsteads-google=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0",
+        ),
+    );
+    Ok(response)
 }

@@ -1871,8 +1871,11 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     let host = console_host(&console);
     let team = crate::identity::Service::configured(paths.state())?;
     ensure!(
-        !direct_console || !team.as_ref().is_some_and(|s| s.has_products()),
-        "managed product sign-in requires SOULSTEADS_MANAGER_HTTPS_ORIGIN"
+        !direct_console
+            || !team
+                .as_ref()
+                .is_some_and(|s| s.has_products() || s.google_enabled()),
+        "Google or managed product sign-in requires SOULSTEADS_MANAGER_HTTPS_ORIGIN"
     );
     if let Some(service) = &team {
         service.check_product_hosts(&console)?;

@@ -1,5 +1,6 @@
 //! Opt-in team identity. The local owner and trusted host keep separate credentials.
 mod config;
+pub(crate) mod google;
 pub(crate) mod products;
 mod service;
 
@@ -61,6 +62,8 @@ pub(crate) struct Args {
 enum Command {
     /// Initialize an empty soulsteads_identity schema once.
     Init,
+    /// Upgrade a v1 team store, preserving accounts and ending active sessions.
+    Upgrade,
     /// Inspect available targets and the current role assignments.
     Access,
     /// Assign one role to a local resource or a registered application.
@@ -72,11 +75,15 @@ enum Command {
     },
     /// Remove a role assignment by its immutable binding ID.
     Revoke { binding: Uuid },
-    /// Create a password or explicitly mapped OpenLDAP account, initially without grants.
+    /// Create a password or explicitly mapped OpenLDAP, AD or Google account, initially without grants.
     Create {
         username: String,
-        #[arg(long, conflicts_with = "password_stdin")]
+        #[arg(long, group = "external", conflicts_with = "password_stdin")]
         ldap_entry_uuid: Option<Uuid>,
+        #[arg(long, group = "external", conflicts_with = "password_stdin")]
+        ad_object_guid: Option<Uuid>,
+        #[arg(long, group = "external", conflicts_with = "password_stdin")]
+        google_subject: Option<String>,
         #[arg(long)]
         password_stdin: bool,
     },
@@ -153,16 +160,30 @@ async fn invalidate(tx: &Transaction<'_>, id: &str) -> Result<()> {
 }
 
 async fn administer(mut client: Client, cfg: &Config, command: Command) -> Result<()> {
-    let (username, action, password, ldap) = match command {
+    let (username, action, password, ldap, ad, google) = match command {
         Command::Create {
             username,
             ldap_entry_uuid,
+            ad_object_guid,
+            google_subject,
             password_stdin,
         } => {
-            if ldap_entry_uuid.is_some() && cfg.openldap.is_none() {
+            if (ldap_entry_uuid.is_some() && cfg.openldap.is_none())
+                || (ad_object_guid.is_some()
+                    && (cfg.active_directory.is_none() || !name(&username)))
+                || google_subject
+                    .as_ref()
+                    .is_some_and(|sub| cfg.google.is_none() || !google::valid_subject(sub))
+                || ldap_entry_uuid
+                    .or(ad_object_guid)
+                    .is_some_and(|id| id.is_nil())
+            {
                 return Err(Error::Invalid);
             }
-            let password = if ldap_entry_uuid.is_none() {
+            let password = if ldap_entry_uuid.is_none()
+                && ad_object_guid.is_none()
+                && google_subject.is_none()
+            {
                 Some(new_password(password_stdin)?)
             } else {
                 None
@@ -172,6 +193,8 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
                 "create",
                 password,
                 ldap_entry_uuid.map(|id| id.to_string()),
+                ad_object_guid.map(|id| id.to_string()),
+                google_subject,
             )
         }
         Command::ResetPassword {
@@ -182,14 +205,19 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
             "password_reset",
             Some(new_password(password_stdin)?),
             None,
+            None,
+            None,
         ),
-        Command::Disable { username } => (username, "disable", None, None),
-        Command::Enable { username } => (username, "enable", None, None),
-        Command::RevokeSessions { username } => (username, "revoke_sessions", None, None),
+        Command::Disable { username } => (username, "disable", None, None, None, None),
+        Command::Enable { username } => (username, "enable", None, None, None, None),
+        Command::RevokeSessions { username } => {
+            (username, "revoke_sessions", None, None, None, None)
+        }
         Command::List | Command::Audit => {
             let sql = if matches!(command, Command::List) {
                 "SELECT json_build_object('id',id,'username',username,'enabled',enabled,
-                 'directory',ldap_uuid IS NOT NULL)::text FROM accounts ORDER BY username"
+                 'directory',ldap_uuid IS NOT NULL OR ad_guid IS NOT NULL,
+                 'provider',CASE WHEN ad_guid IS NOT NULL THEN 'active_directory' WHEN ldap_uuid IS NOT NULL THEN 'openldap' WHEN google_sub IS NOT NULL THEN 'google' ELSE 'password' END)::text FROM accounts ORDER BY username"
             } else {
                 "SELECT row_to_json(e)::text FROM events e ORDER BY id DESC LIMIT 100"
             };
@@ -216,8 +244,8 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
         }
         let id = Uuid::new_v4().to_string();
         tx.execute(
-            "INSERT INTO accounts(id,username,password_hash,ldap_uuid) VALUES ($1,$2,$3,$4)",
-            &[&id, &username, &password, &ldap],
+            "INSERT INTO accounts(id,username,password_hash,ldap_uuid,ad_guid,google_sub) VALUES ($1,$2,$3,$4,$5,$6)",
+            &[&id, &username, &password, &ldap,&ad,&google],
         )
         .await?;
         id
@@ -241,7 +269,7 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
             "password_reset" => {
                 if tx
                     .execute(
-                        "UPDATE accounts SET password_hash=$2 WHERE id=$1 AND ldap_uuid IS NULL",
+                        "UPDATE accounts SET password_hash=$2 WHERE id=$1 AND password_hash IS NOT NULL",
                         &[&id, &password],
                     )
                     .await?
@@ -277,9 +305,23 @@ async fn execute(args: Args) -> Result<()> {
             &[&cfg.audience],
         )
         .await?;
+        tx.batch_execute(include_str!("providers.sql")).await?;
         event(&tx, &cfg, "manager-host", "initialize", None).await?;
         tx.commit().await?;
         println!("Initialized the team identity schema.");
+        return Ok(());
+    }
+    if matches!(args.command, Command::Upgrade) {
+        let tx = client.transaction().await?;
+        tx.query_one(
+            "SELECT 1 FROM schema_version WHERE version=1 AND audience=$1 FOR UPDATE",
+            &[&cfg.audience],
+        )
+        .await?;
+        tx.batch_execute(include_str!("providers.sql")).await?;
+        event(&tx, &cfg, "manager-host", "upgrade", None).await?;
+        tx.commit().await?;
+        println!("Upgraded team identity to version 2 and ended previous sessions.");
         return Ok(());
     }
     cfg.check_store(&client).await?;

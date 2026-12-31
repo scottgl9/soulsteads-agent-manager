@@ -1,6 +1,6 @@
 # Integrate a product with Manager sign-in
 
-Agent Manager is the human sign-in authority for managed installations. An unmanaged product keeps its existing accounts and login flow. This repository implements the Manager side of the exchange. Each product needs an adapter and end-to-end qualification before it can advertise managed mode.
+Agent Manager is the human sign-in authority for managed installations. An unmanaged product keeps its existing accounts and login flow. The coordinated source builds cover Workboard, Messaging, Gateway, Model Router, Forge and both Skillstore servers. [Configure each managed product](managed-products.md).
 
 ## Deployment boundary
 
@@ -73,7 +73,7 @@ Revoke the product access token on product logout and discard the local session.
 
 ## Roll out across the lineup
 
-Start with an internal Workboard instance, then Messaging. Test a second product with the same subject and distinct client secrets before moving common adapter code into Soulsteads Platform. Keep each adopter on a pinned, reviewed version. Allow teams to adopt one product at a time.
+All six native products consume a pinned Platform component, `rust-managed-sign-in`. The Python Skillstore server implements the same protocol using its standard library. Use a different client ID and secret for each application instance. Qualify each new adopter with the same subject and a separately scoped grant. Allow teams to adopt one product at a time.
 
 | Product | Keep under product authorization |
 | --- | --- |
@@ -88,4 +88,4 @@ Start with an internal Workboard instance, then Messaging. Test a second product
 | Agent Computer and Voice | Human console access where applicable, machine control and media permissions |
 | ACP, Chat Connector and Forge plugins | Use the host product's verified human context and separate workload credentials |
 
-For each adapter, verify a clean unmanaged install, an explicit managed cutover, isolation between two products, denied local login while managed, revoked sessions, invalid callbacks, an unavailable Manager, and controlled recovery. Authenticate a real product's first test tenant before enabling that product for anyone else. Track Active Directory federation and Google as future Manager login providers so downstream products reuse the same subject mapping.
+For each adapter, verify a clean unmanaged install, an explicit managed cutover, isolation between two products, denied local login while managed, revoked sessions, invalid callbacks, an unavailable Manager, and controlled recovery. Authenticate a real product's first test tenant before enabling that product for anyone else. The [Active Directory and Google providers](federated-login.md) use the same Manager subject mapping as password and OpenLDAP accounts.
