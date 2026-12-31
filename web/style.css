@@ -1519,3 +1519,20 @@ iframe {
   .product-setting-label { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .product-setting-label input, .product-setting-label select { max-width: 220px; }
 }
+
+.team-page {
+  width: min(100%, 1100px);
+  margin: auto;
+  padding: clamp(16px, 4vw, 48px);
+}
+.team-page .identity { border: none; padding: 0; }
+.team-page #resources {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 310px), 1fr));
+}
+.team-detail { margin: 12px 0; }
+.team-detail p + p, .team-page [role=status]:not(:empty) { margin-block: 10px; }
+.team-access .row { gap: 12px; margin-block: 10px; }
+.team-access label { display: grid; gap: 4px; min-width: 0; }
+.team-access select, .team-access input { max-width: 100%; }

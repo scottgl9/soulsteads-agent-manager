@@ -1,0 +1,371 @@
+//! Team sessions can enter only this API. They never become owner or Vault sessions.
+use super::{App, Code, native_owner, owner};
+use crate::identity::products::{Authorization, Exchange, TokenRequest};
+use crate::{
+    identity::{Binding, Change, Principal, Role, Service},
+    journal::Intent,
+    node::{self, Action, Outcome},
+};
+use axum::{
+    Json, Router,
+    extract::State,
+    http::HeaderMap,
+    response::{Html, IntoResponse, Response},
+    routing::{get, post},
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
+
+pub(super) fn routes() -> Router<super::Server> {
+    Router::new()
+        .route(
+            "/team",
+            get(|| async { Html(include_str!("../../web/team.html")) }),
+        )
+        .route(
+            "/team.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../../web/team.js"),
+                )
+            }),
+        )
+        .route("/api/identity/token", post(exchange))
+        .route("/api/identity/introspect", post(introspect))
+        .route("/api/identity/revoke", post(revoke))
+        .route("/api/team/login", post(login))
+        .route("/api/team", post(request))
+        .route("/api/team-access", get(access).post(change))
+}
+
+fn service(app: &App) -> Result<&Service, Code> {
+    if !matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Account)) {
+        return Err(Code::SERVICE_UNAVAILABLE);
+    }
+    app.team.as_ref().ok_or(Code::NOT_FOUND)
+}
+
+fn admin<'a>(app: &'a App, headers: &HeaderMap) -> Result<&'a Service, Code> {
+    let token = native_owner(app, headers)?;
+    if !super::session_active(app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    service(app)
+}
+
+async fn access(State(app): State<App>, headers: HeaderMap) -> Result<Json<Value>, Code> {
+    let result = admin(&app, &headers)?
+        .list(&app.fleet)
+        .await
+        .map_err(Code::from)?;
+    admin(&app, &headers)?;
+    Ok(Json(result))
+}
+async fn change(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(change): Json<Change>,
+) -> Result<Json<Value>, Code> {
+    admin(&app, &headers)?
+        .change(&app.fleet, change)
+        .await
+        .map(Json)
+        .map_err(Code::from)
+}
+// Backchannel endpoints never accept a browser session or a Manager key.
+async fn exchange(
+    State(app): State<App>,
+    axum::Form(input): axum::Form<Exchange>,
+) -> Result<Json<Value>, Code> {
+    service(&app)?
+        .exchange(input)
+        .await
+        .map(Json)
+        .map_err(Code::from)
+}
+async fn introspect(
+    State(app): State<App>,
+    axum::Form(input): axum::Form<TokenRequest>,
+) -> Result<Json<Value>, Code> {
+    service(&app)?
+        .resolve(input, false)
+        .await
+        .map(Json)
+        .map_err(Code::from)
+}
+async fn revoke(
+    State(app): State<App>,
+    axum::Form(input): axum::Form<TokenRequest>,
+) -> Result<Json<Value>, Code> {
+    service(&app)?
+        .resolve(input, true)
+        .await
+        .map(Json)
+        .map_err(Code::from)
+}
+const COOKIE: &str = "__Host-soulsteads-manager-team";
+fn with_cookie(response: Response, token: &str) -> Result<Response, Code> {
+    let age = if token.is_empty() { 0 } else { 3600 };
+    super::desktop::with_cookie(
+        response,
+        format!("{COOKIE}={token}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age={age}"),
+    )
+}
+async fn login(
+    State(app): State<App>,
+    Json(login): Json<super::OwnerLogin>,
+) -> Result<Response, Code> {
+    let session = service(&app)?
+        .login(login.username, login.password)
+        .await
+        .map_err(Code::from)?;
+    if app.direct_console {
+        return Ok(Json(session).into_response());
+    }
+    with_cookie(
+        Json(json!({"ok":true})).into_response(),
+        session["session"]
+            .as_str()
+            .ok_or(Code::INTERNAL_SERVER_ERROR)?,
+    )
+}
+fn credential(app: &App, headers: &HeaderMap) -> Result<String, Code> {
+    let token = if app.direct_console {
+        headers
+            .get("authorization")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| h.strip_prefix("Bearer "))
+    } else {
+        if headers.contains_key("authorization") {
+            return Err(Code::UNAUTHORIZED);
+        }
+        let mut tokens = headers
+            .get_all("cookie")
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|h| h.split(';'))
+            .filter_map(|part| part.trim().split_once('='))
+            .filter_map(|(key, value)| (key == COOKIE).then_some(value));
+        let first = tokens.next();
+        if tokens.next().is_some() {
+            return Err(Code::UNAUTHORIZED);
+        }
+        first
+    };
+    token
+        .filter(|t| {
+            t.strip_prefix("team.")
+                .is_some_and(crate::transport::valid_revision)
+        })
+        .map(str::to_owned)
+        .ok_or(Code::UNAUTHORIZED)
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Session,
+    Authorize {
+        binding: Uuid,
+        request: Authorization,
+    },
+    Logout,
+    Inspect {
+        binding: Uuid,
+    },
+    History {
+        binding: Uuid,
+    },
+    Control {
+        binding: Uuid,
+        revision: String,
+        action: Action,
+        ticket: Uuid,
+    },
+}
+
+async fn request(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(input): Json<Request>,
+) -> Response {
+    let clear = !app.direct_console && matches!(input, Request::Logout);
+    match handle(app, headers, input).await {
+        Ok(reply) if clear => with_cookie(Json(reply).into_response(), "").into_response(),
+        Ok(reply) => Json(reply).into_response(),
+        Err(code) => code.into_response(),
+    }
+}
+
+fn grant(principal: &Principal, id: Uuid) -> Result<&Binding, Code> {
+    let expected = id.to_string();
+    principal
+        .bindings
+        .iter()
+        .find(|g| g.id == expected && g.account == principal.id)
+        .ok_or(Code::NOT_FOUND)
+}
+async fn current(service: &Service, token: &str, id: Uuid, expected: &Binding) -> Result<(), Code> {
+    let principal = service.session(token).await.map_err(Code::from)?;
+    if grant(&principal, id)? != expected {
+        return Err(Code::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, Code> {
+    let service = service(&app)?;
+    let token = credential(&app, &headers)?;
+    if matches!(input, Request::Logout) {
+        service.logout(&token).await.map_err(Code::from)?;
+        return Ok(json!({"ok":true}));
+    }
+    let principal = service.session(&token).await.map_err(Code::from)?;
+    let id = match &input {
+        Request::Session => {
+            let assignments = principal
+                .bindings
+                .iter()
+                .map(|g| json!({"id":g.id,"scope":g.scope,"team":g.team,"role":g.role,"origin":service.application_origin(g)}))
+                .collect::<Vec<_>>();
+            return Ok(json!({"username":principal.username,"assignments":assignments}));
+        }
+        Request::Inspect { binding }
+        | Request::History { binding }
+        | Request::Control { binding, .. } => *binding,
+        Request::Authorize { binding, .. } => *binding,
+        Request::Logout => unreachable!(),
+    };
+    let Ok(g) = grant(&principal, id) else {
+        service
+            .refused(&principal.id, "unassigned_resource")
+            .await
+            .map_err(Code::from)?;
+        return Err(Code::NOT_FOUND);
+    };
+    if let Request::Authorize { request, .. } = input {
+        return service
+            .authorize(&token, g, request)
+            .await
+            .map_err(Code::from);
+    }
+    // Decide before opening a policy, probing a resource or consulting the journal.
+    let permitted = match &input {
+        Request::Inspect { .. } => matches!(g.role, Role::Viewer | Role::Auditor | Role::Operator),
+        Request::History { .. } => g.role == Role::Auditor,
+        Request::Control { action, .. } => {
+            g.role == Role::Operator
+                && matches!(action, Action::Start | Action::Stop | Action::Restart)
+        }
+        Request::Session | Request::Logout | Request::Authorize { .. } => false,
+    };
+    if !permitted {
+        service
+            .refused(&principal.id, "role_denied")
+            .await
+            .map_err(Code::from)?;
+        return Err(Code::FORBIDDEN);
+    }
+    let target = node::team::select(&app.fleet, &g.scope, false).map_err(|_| Code::NOT_FOUND)?;
+    if target.target.policy != g.policy {
+        return Err(Code::NOT_FOUND);
+    }
+    match input {
+        Request::History { .. } => {
+            let events = app
+                .journal
+                .lock()
+                .map_err(super::storage_error)?
+                .team_history(service.audience(), g)
+                .map_err(super::storage_error)?;
+            Ok(json!({"events":events}))
+        }
+        Request::Inspect { .. } => {
+            let _permit = app
+                .readers
+                .try_acquire()
+                .map_err(|_| Code::TOO_MANY_REQUESTS)?;
+            let item = target.inspect().await;
+            current(service, &token, id, g).await?;
+            target.current().map_err(|_| Code::NOT_FOUND)?;
+            let mut result = json!({"kind":item.kind,"presence":item.presence,"listening":item.listening,
+                "service":item.service.as_ref().map(|s|&s.state)});
+            if g.role == Role::Operator && target.target.control {
+                result["actions"] = json!(
+                    item.actions
+                        .iter()
+                        .filter(|a| **a != Action::Check)
+                        .collect::<Vec<_>>()
+                );
+                result["revision"] = json!(item.revision);
+            }
+            Ok(result)
+        }
+        Request::Control {
+            action,
+            revision,
+            ticket,
+            ..
+        } => {
+            if !target.target.control || !crate::transport::valid_revision(&revision) {
+                return Err(Code::FORBIDDEN);
+            }
+            let (node, resource) = g.scope.split_once('/').ok_or(Code::NOT_FOUND)?;
+            let intent = Intent {
+                node: node.into(),
+                id: resource.into(),
+                action,
+                revision,
+                ticket,
+            };
+            if !app
+                .journal
+                .lock()
+                .map_err(super::storage_error)?
+                .begin_team(&intent, service.audience(), g)
+                .map_err(super::storage_error)?
+            {
+                return Err(Code::CONFLICT);
+            }
+            // The journal owns the ticket after admission, even if the client disconnects.
+            tokio::spawn(async move {
+                let g = grant(&principal, id)?;
+                let outcome = dispatch(&app, &token, id, g, &intent).await;
+                app.journal
+                    .lock()
+                    .map_err(super::storage_error)?
+                    .finish(ticket, &json!(outcome))
+                    .map_err(super::storage_error)?;
+                Ok(json!({"ticket":ticket,"outcome":outcome}))
+            })
+            .await
+            .map_err(super::storage_error)?
+        }
+        _ => unreachable!(),
+    }
+}
+
+async fn dispatch(app: &App, token: &str, id: Uuid, g: &Binding, intent: &Intent) -> Outcome {
+    let Ok(service) = service(app) else {
+        return Outcome::Refused;
+    };
+    let Ok(resource) = node::team::select(&app.fleet, &g.scope, true) else {
+        return Outcome::Refused;
+    };
+    if resource.target.policy != g.policy || g.role != Role::Operator {
+        return Outcome::Refused;
+    }
+    let item = resource.inspect().await;
+    if !matches!(
+        tokio::time::timeout(Duration::from_secs(8), current(service, token, id, g)).await,
+        Ok(Ok(()))
+    ) {
+        return Outcome::Refused;
+    }
+    resource
+        .control(&item, intent.action, &intent.revision)
+        .await
+}

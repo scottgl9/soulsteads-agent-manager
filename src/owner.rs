@@ -5,7 +5,7 @@ mod owner_input;
 
 use anyhow::{Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
-use owner_input::{valid_password, valid_username};
+pub(crate) use owner_input::{valid_password, valid_username};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -307,12 +307,7 @@ fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option
         valid_password(password),
         "password must be at least 15 characters and at most 512 bytes"
     );
-    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
-        .map_err(|_| anyhow::anyhow!("could not generate password salt"))?;
-    let hash = Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
-        .map_err(|_| anyhow::anyhow!("password hashing failed"))?
-        .to_string();
+    let hash = hash_password(password)?;
     let record = Account {
         username: credentials.username.clone(),
         hash,
@@ -345,12 +340,24 @@ pub(crate) fn binding(root: &Path) -> Result<Option<[u8; 32]>> {
     Ok(account(root)?.as_ref().map(account_binding))
 }
 
+pub(crate) fn hash_password(password: &str) -> Result<String> {
+    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
+        .map_err(|_| anyhow::anyhow!("could not generate password salt"))?;
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map_err(|_| anyhow::anyhow!("password hashing failed"))?
+        .to_string();
+    Ok(hash)
+}
 fn password_matches(account: &Account, password: &str) -> Result<bool> {
+    verify_password(&account.hash, password)
+}
+pub(crate) fn verify_password(encoded: &str, password: &str) -> Result<bool> {
     if password.len() > 512 {
         return Ok(false);
     }
-    let hash = PasswordHash::new(&account.hash)
-        .map_err(|_| anyhow::anyhow!("invalid owner password hash"))?;
+    let hash =
+        PasswordHash::new(encoded).map_err(|_| anyhow::anyhow!("invalid owner password hash"))?;
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &hash)
         .is_ok())
@@ -396,12 +403,7 @@ pub(crate) fn change_account(root: &Path, change: &AccountChange) -> Result<()> 
         password_matches(&old, &change.current_password)?,
         "current password is incorrect"
     );
-    let salt = SaltString::encode_b64(Uuid::new_v4().as_bytes())
-        .map_err(|_| anyhow::anyhow!("could not generate password salt"))?;
-    let hash = Argon2::default()
-        .hash_password(change.new_password.as_bytes(), &salt)
-        .map_err(|_| anyhow::anyhow!("password hashing failed"))?
-        .to_string();
+    let hash = hash_password(&change.new_password)?;
     let updated = Account {
         username: change.username.clone(),
         hash,

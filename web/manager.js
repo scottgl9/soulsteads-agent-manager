@@ -3111,7 +3111,7 @@
     if (tab === "Settings") {
       $("scope").textContent = "Configuration";
       out.dataset.settingsActive = tab;
-      settingsDirty = window.ManagerSettings.render(out, { api, el, text, box, btn, accountChanged: () => logout("Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
+      settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: () => logout("Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
       return;
     }
     if (tab === "Setup") {
@@ -3674,6 +3674,7 @@
     $("problem").textContent = "";
   };
   let authMode = "loading";
+  let teamAccess = false;
   const ownerRequest = async (path, body, bearer = "") => {
     const request = async signal => {
       const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
@@ -3782,6 +3783,8 @@
     try {
       const result = await ownerRequest("", null, restored);
       showAuth(result.mode);
+      teamAccess = result.team_access === true;
+      $("team-link").hidden = !teamAccess || desktop;
       $("problem").textContent = "";
       $("local-setup-help").hidden = !(result.mode === "enrollment" && result.local_setup_available);
       if (desktop && desktopBinding(result.desktop_binding)) beginSession(result.desktop_binding, true);

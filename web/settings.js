@@ -1,6 +1,95 @@
 "use strict";
 window.ManagerSettings = (() => {
-  function render(out, { api, el, text, box, btn, openProductSettings, accountChanged }) {
+  function teamCard(out, { api, el, text, box, btn }) {
+    const panel = box("card team-access");
+    const status = text("");
+    status.setAttribute("role", "status");
+    const content = box("team-assignments");
+    const reload = btn("Refresh access", () => load());
+    panel.append(el("h2", "Team access"),
+      text("Assign one role per person and resource. Viewers can check status. Auditors also see team actions. Operators can control approved services."),
+      text("Use the Manager team CLI to create accounts. Changing an assignment signs that person out."), content, status, reload);
+    out.append(panel);
+    async function load(change) {
+      reload.disabled = true;
+      content.replaceChildren();
+      status.textContent = "Checking assignments…";
+      try {
+        if (change) await api("team-access", change);
+        const {accounts, targets, applications, bindings} = await api("team-access");
+        targets.push(...applications);
+        if (!panel.isConnected) return;
+        const users = new Map(accounts.map(a => [a.id, a.username]));
+        const directory = el("details");
+        directory.append(el("summary", "Accounts and sign-in access"));
+        for (const a of accounts) {
+          const action = a.enabled ? "Disable" : "Enable";
+          directory.append(box("row", text(a.username), btn(action, () => {
+            const effect = a.enabled ? "Sign out all active sessions" : "Restore existing roles";
+            if (confirm(action + " " + a.username + "? " + effect + ".")) {
+              load({op:"set_enabled",account:a.id,enabled:!a.enabled});
+            }
+          })));
+        }
+        content.append(directory);
+        for (const g of bindings) {
+          const stale = !targets.some(t => t.scope === g.scope && t.policy === g.policy);
+          const label = [users.get(g.account), g.team, g.scope, g.role].join(" · ");
+          content.append(box("row", text(label + (stale ? " · Needs review" : "")), btn("Revoke", () => {
+            if (confirm("Revoke " + label + "?")) load({op: "revoke", binding:g.id});
+          })));
+        }
+        const form = el("form", null, "row");
+        function field(name, tag="select") {
+          const label = el("label", name);
+          const input = el(tag);
+          input.setAttribute("aria-label", name);
+          input.required = true;
+          label.append(input);
+          form.append(label);
+          return input;
+        }
+        const user = field("Team account");
+        for (const a of accounts) if (a.enabled) user.add(new Option(a.username,a.id));
+        const team = field("Team ID", "input");
+        team.maxLength = 64;
+        team.placeholder = "engineering";
+        const resource = field("Resource or application");
+        for (const t of targets) resource.add(new Option(t.scope, t.scope));
+        const role = field("Role");
+        role.add(new Option("Viewer", "viewer"));
+        role.add(new Option("Auditor", "auditor"));
+        role.add(new Option("Operator", "operator"));
+        role.add(new Option("Member · sign-in only", "member"));
+        resource.onchange = () => {
+          const target = targets[resource.selectedIndex];
+          role.options[0].disabled = role.options[1].disabled = Boolean(target?.application);
+          role.options[2].disabled = !target?.control;
+          role.options[3].disabled = !target?.application;
+          role.value = target?.application ? "member" : "viewer";
+        };
+        resource.onchange();
+        const grant = el("button", "Assign role", "primary");
+        grant.type = "submit";
+        form.append(grant);
+        form.onsubmit = event => {
+          event.preventDefault();
+          const target = targets[resource.selectedIndex];
+          if (!confirm("Assign " + role.value + " on " + target.scope + " to " +
+            users.get(user.value) + " in " + team.value + "?")) return;
+          load({op:"grant",account:user.value,team:team.value,scope:target.scope,policy:target.policy,role:role.value});
+        };
+        if (user.options.length && targets.length) content.append(form);
+        else content.append(text("Add an enabled account and a local resource or application to assign roles."));
+        status.textContent = change ? "Access updated." : "";
+      } catch (e) {
+        status.textContent = e.message === "409" ? "Assignment conflict. Check the team and existing roles."
+          : "Could not verify access. Refresh before making another change.";
+      } finally { reload.disabled = false; }
+    }
+    load();
+  }
+  function render(out, { teamAccess, api, el, text, box, btn, openProductSettings, accountChanged }) {
     const card = box("card settings-advanced");
     const intro = text("Edit the console inventory or a local machine policy. Remote machine policies remain on their owning machines. Keep these files private; do not put passwords in them.");
     const label = el("label", "Settings document");
@@ -129,6 +218,7 @@ window.ManagerSettings = (() => {
     account.append(el("h2", "Owner account"),
       text("Change your username and password. All sessions will need to sign in again."), accountForm);
     out.append(account);
+    if (teamAccess) teamCard(out, {api, el, text, box, btn});
     out.append(box("card", el("h2", "Product and service settings"),
       text("To inspect or change settings for an enrolled product, open Product settings. Host approval is required for product settings."),
       btn("Open product settings", openProductSettings)));
