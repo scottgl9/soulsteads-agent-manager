@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const {join} = require("node:path");
 const {randomBytes} = require("node:crypto");
 
-exports.prepare = async function({root, binaries, proxy, port, run, save, start, ready, stop, names}) {
+exports.prepare = async function({root, binaries, proxy, port, run, save, start, ready, stop, names, forgeDatabase}) {
   const products = [];
   for (const name of names) {
     const target = {host:"127.0.0.1",port:await port()};
@@ -120,14 +120,14 @@ exports.prepare = async function({root, binaries, proxy, port, run, save, start,
         return () => request("/v1/browser/logout","POST",{},headers);
       };
     } else if (name === "forge") {
-      assert.ok(process.env.FORGE_TEST_DATABASE_URL,"Set FORGE_TEST_DATABASE_URL to an empty disposable database");
+      assert.ok(forgeDatabase,"Set FORGE_TEST_DATABASE_URL to an empty disposable database");
       const bin = join(binaries,"soulsteads-agent-forge/target/debug/soulsteads-forge");
       run(bin,["--home",directory,"init"]);
       const config = JSON.parse(fs.readFileSync(file("config.json")));
       config.actors.alex = {token:secret(),capabilities:["read"],types:[]};
       save("forge/config.json",config);
       product.launch = () => launch(bin,["--home",directory,"serve","--host","127.0.0.1","--port",bind],
-        {SOULSTEADS_FORGE_HTTPS_ORIGIN:origin,FORGE_DATABASE_URL:process.env.FORGE_TEST_DATABASE_URL});
+        {SOULSTEADS_FORGE_HTTPS_ORIGIN:origin,FORGE_DATABASE_URL:forgeDatabase});
       product.verify = async (request,page) => {
         const {value} = await request("/api/browser/account");
         assert.equal(value.mode,"manager");

@@ -65,4 +65,6 @@ Use sibling source checkouts, the locked debug builds of the products above and 
 node tests/managed-lineup.cjs "$TEST_PROFILE"
 ```
 
+The default run signs in with a PostgreSQL-backed password. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
+
 The run creates test accounts and application grants and initializes Forge data. Discard both test databases afterwards. The browser uses a disposable certificate. Product backchannels validate it. The script tests local-login denial, mapped privileges, product logout and renewed consent, outages, global logout and loss of a required profile. For a smaller run, use `--board-only` or `--consoles=gateway,router,python,native` to select the additional dashboards. Run the [Manager API checks](team-access.md) separately against a fresh schema. Live Google and domain-controller checks require dedicated provider test accounts.

@@ -19,6 +19,15 @@ const board = binary("workboard", "soulsteads-workboard");
 const chat = binary("messaging", "soulsteads-messaging");
 const fixture = process.env.ACP_FIXTURE || binary("messaging", "acp-fixture");
 const boardOnly = process.argv.includes("--board-only");
+// Keep disposable provider credentials out of child processes and browser
+// environments. Only the selected login form and the Forge service need them.
+const {TEAM_LDAP_UUID:ldapId, TEAM_LDAP_PASSWORD:ldapPassword,
+  FORGE_TEST_DATABASE_URL:forgeDatabase} = process.env;
+delete process.env.TEAM_LDAP_UUID;
+delete process.env.TEAM_LDAP_PASSWORD;
+delete process.env.FORGE_TEST_DATABASE_URL;
+assert.ok((!ldapId && !ldapPassword) || (ldapId && ldapPassword),
+  "Set both TEAM_LDAP_UUID and TEAM_LDAP_PASSWORD for the disposable ivy user");
 const root = fs.mkdtempSync(join(fs.realpathSync(process.env.TEST_HOME || require("node:os").homedir()), "sso-"));
 process.umask(0o077);
 const save = (file, data) => fs.writeFileSync(join(root,file), typeof data==="string"?data:JSON.stringify(data));
@@ -26,13 +35,12 @@ const run = (bin, args, input) => execFileSync(bin, args, {cwd:root, input, enco
 const children=[], listeners=[];
 let disconnected=false;
 const suffix = randomBytes(6).toString("hex");
-const username = "alex"+suffix;
+const username = ldapId ? "ivy" : "alex"+suffix;
 const password = randomBytes(24).toString("hex");
 const boardPassword = randomBytes(24).toString("hex");
 const cli = (...args) => run(manager,["team",root,...args],password);
 function start(bin,args,env={}) {
   const childEnv={...process.env,TOKIO_WORKER_THREADS:"2",...env};
-  delete childEnv.FORGE_TEST_DATABASE_URL;
   const proc=spawn(bin,args,{cwd:root,env:childEnv,stdio:["ignore","pipe","pipe"]});
   children.push(proc);
   for(const stream of [proc.stdout,proc.stderr]) stream.on("data", chunk => {proc.diagnostic=(proc.diagnostic||"")+chunk.toString().slice(-500);});
@@ -98,7 +106,7 @@ async function test(){
   const names = process.argv.find(arg=>arg.startsWith("--consoles="))?.split("=")[1].split(",").filter(Boolean)
     ?? (boardOnly ? [] : ["gateway","router","python","native","forge"]);
   const products = await require("./managed-consoles.cjs").prepare({
-    root,binaries,proxy,port,run,save,start,ready,stop,names
+    root,binaries,proxy,port,run,save,start,ready,stop,names,forgeDatabase
   });
   for(const p of products) clients.push({client_id:p.name+suffix,product_origin:p.origin,
     client_secret:randomBytes(32).toString("base64url")});
@@ -112,7 +120,12 @@ async function test(){
     active_directory:{url:"ldaps://127.0.0.1:1",people_dn:"dc=example,dc=test",upn_suffix:"example.test"},
     google:{client_id:"fixture.apps.googleusercontent.com",
     client_secret:randomBytes(32).toString("hex"),hosted_domain:"example.test"}});
-  cli("create",username,"--password-stdin");
+  if(ldapId){
+    cli("create",username,"--ldap-entry-uuid",ldapId);
+    assert.throws(()=>cli("reset-password",username,"--password-stdin"));
+  } else {
+    cli("create",username,"--password-stdin");
+  }
   cli("create","ad"+suffix,"--ad-object-guid",require("node:crypto").randomUUID());
   cli("create","oidc"+suffix,"--google-subject",randomBytes(12).toString("hex"));
   for (const user of ["ad"+suffix,"oidc"+suffix]) {
@@ -185,7 +198,7 @@ async function test(){
   await page.getByText("Sign in with Agent Manager").click();
   await page.getByText("Sign in with Google").waitFor();
   await page.getByLabel("Username").fill(username);
-  await page.getByLabel("Password").fill(password);
+  await page.getByLabel("Password").fill(ldapPassword || password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
   await approve(wb);
   await page.waitForURL(wb+"/");
@@ -195,6 +208,7 @@ async function test(){
   assert.equal((await request("/api/overview")).status,200);
   assert.equal((await request("/api/human/commands","POST",{})).status,403);
   assert.equal((await request("/api/human/accounts")).status,403);
+  console.log("PASS",ldapId ? "OpenLDAP" : "PostgreSQL password","sign-in through Manager");
   console.log("PASS actual Workboard viewer login, local sign-in disabled, role enforcement");
   if(!boardOnly){
     await page.goto(msg+"/");
