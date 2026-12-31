@@ -24,6 +24,11 @@ async function consoleUrl(manager) {
 }
 
 const {MANAGER_BIN, MESSAGING_BIN, WORKBOARD_BIN, HARNESS_BIN, ACP_BIN} = process.env;
+const messagingFixture = Boolean(MESSAGING_BIN && ACP_BIN);
+assert.equal(Boolean(MESSAGING_BIN), Boolean(ACP_BIN), "Provide both Messaging and its ACP fixture, or neither");
+if (process.env.MANAGER_REQUIRE_MESSAGING_DASHBOARD === "1") {
+  assert(messagingFixture, "The required Messaging dashboard fixture must not be skipped");
+}
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function port() {
   const server = createServer().listen(0, "127.0.0.1");
@@ -123,7 +128,7 @@ with open_persistence(profile_scope(), eager=True) as db:
       home,"atlas",file("hermes.json")],{cwd:root,env});
     add("report",{id:"runtime",resource:"runtime",path:file("hermes.json"),view:"sessions"});
   }
-  if (MESSAGING_BIN && ACP_BIN) {
+  if (messagingFixture) {
     const chat = "http://127.0.0.1:" + await port();
     for (const dir of ["work","state","state/build"]) fs.mkdirSync(file(dir),{mode:0o700});
     write("messaging.json",JSON.stringify({stateDir:file("state"),
@@ -243,7 +248,7 @@ with open_persistence(profile_scope(), eager=True) as db:
     await see("Test board task");
     assert.match(await page.getByRole("link",{name:/Open AG-1/}).getAttribute("href"),/project=AG&issue=AG-1/);
   }
-  if (MESSAGING_BIN && ACP_BIN) {
+  if (messagingFixture) {
     await click("Open conversation");
     const prompt = page.getByLabel("Message",{exact:true});
     await prompt.fill("Hello from Manager");
@@ -356,6 +361,9 @@ with open_persistence(profile_scope(), eager=True) as db:
       await page.unroute("**/api/widgets");
     }
     await click("Close");
+    t.diagnostic("Manager Messaging dashboard control passed");
+  } else {
+    t.diagnostic("Messaging dashboard chat control omitted (both fixture binaries required)");
   }
   await click("Edit layout");
   await page.getByRole("button",{name:"Widen Fleet health"}).press("Enter");
