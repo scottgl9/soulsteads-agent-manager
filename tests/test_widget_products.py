@@ -1,5 +1,6 @@
 """Optional loopback acceptance tests for independent products, see docs/widgets.md."""
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import http.client
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -27,7 +28,7 @@ def address():
         return f"127.0.0.1:{sock.getsockname()[1]}"
 
 
-def call(addr, path, key, data=None, expected=200):
+def call(addr, path, key, data=None, expected=200, response_headers=None):
     conn = http.client.HTTPConnection(addr, timeout=10)
     try:
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
@@ -36,6 +37,8 @@ def call(addr, path, key, data=None, expected=200):
         response = conn.getresponse()
         if response.status != expected:
             raise AssertionError(f"{path} returned {response.status}, expected {expected}")
+        if response_headers is not None:
+            response_headers.update((k.lower(), v) for k, v in response.getheaders())
         return json.loads(response.read())
     finally:
         conn.close()
@@ -85,9 +88,9 @@ class Products(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True).stdout
 
     @contextmanager
-    def service(self, addr, *args, **env):
+    def service(self, addr, *args, stdout=subprocess.DEVNULL, **env):
         with subprocess.Popen(args, cwd=self.root, env=self.env | env, stdin=subprocess.DEVNULL,
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as child:
+                              stdout=stdout, stderr=subprocess.DEVNULL) as child:
             try:
                 for _ in range(900):
                     if child.poll() is not None:
@@ -214,15 +217,17 @@ class Products(unittest.TestCase):
             "credentials": [{"name": "test", "class": "batch", "key_file": str(self.file("router.key", self.key)),
                              "aliases": ["small"], "allowed_routes": ["local"], "operator": True,
                              "requests_per_minute": 60, "burst": 60, "max_in_flight": 1}]})
-        with self.service(addr, os.environ["ROUTER_BIN"], config):
+        audit = self.root / "requests.jsonl"
+        with audit.open("wb") as log, self.service(addr, os.environ["ROUTER_BIN"], config, stdout=log):
             for _ in range(60):
                 if call(addr, "/status", self.key)["routes"]["local"]["state"] in ("ready", "serving"):
                     break
                 time.sleep(.1)
             else:
                 self.fail("The local model did not finish qualification")
+            headers = {}
             call(addr, "/v1/chat/completions", self.key, {"model": "small",
-                 "messages": [{"role": "user", "content": "private"}]})
+                 "messages": [{"role": "user", "content": "private"}]}, response_headers=headers)
             raw = call(addr, "/status", self.key)
             result = self.source("router", addr, audit=True)()
             self.assertEqual(result["metrics"]["requests_total"], raw["requests_total"])
@@ -233,6 +238,22 @@ class Products(unittest.TestCase):
             self.assertEqual(result["metrics"]["Token samples / final requests"], "1 / 1")
             self.assertNotIn("private", json.dumps(result))
             self.assertNotIn(self.key, json.dumps(result))
+
+            for _ in range(60):
+                if b"request body completed" in audit.read_bytes():
+                    break
+                time.sleep(.05)
+        key = headers["x-request-id"]
+        receipt = self.file("charges.jsonl", dict(agent="atlas", request_id=key, cost_microusd=3500))
+        out = self.root / "spend.json"
+        self.run_cli(sys.executable, "-B", WIDGETS / "billing_report.py", "atlas", out,
+                     "--audit", audit, "--receipts", receipt, "--class", "batch",
+                     "--since", "2000-01-01T00:00:00Z", "--until", datetime.now(timezone.utc).isoformat())
+        data = self.source("report", view="billing", path=str(out))()
+        self.assertEqual(data["metrics"]["Reconciled spend (USD)"], "$0.003500")
+        self.assertEqual(data["metrics"]["Reported tokens"], "11")
+        self.assertNotIn(key, out.read_text())
+        self.assertNotIn("private", out.read_text())
 
     @unittest.skipUnless(os.getenv("SOULSTEADS_BIN"), "set SOULSTEADS_BIN")
     def test_home(self):
@@ -419,6 +440,13 @@ esac
                     "definition": {"type": "workflow", "input": {"steps": [
                         {"id": "first", "action": {"type": "echo", "input": {"text": "private"}}}
                     ]}}}]}
+                definition["work"][0]["definition"]["input"]["output"] = {"artifacts": [
+                    {"path": "private/result.txt", "bytes": 7, "text": "private"}]}
+                definition["work"].append({"id": "broken", "enabled": True,
+                    "definition": {"type": "workflow", "input": {"steps": [
+                        {"id": "stop", "action": {"type": "fail", "input": {}}},
+                        {"id": "later", "action": {"type": "echo", "input": {"text": "private"}}}
+                    ]}}})
                 definition["work"].append({"id": "gated", "enabled": True,
                     "definition": {"type": "workflow", "input": {"steps": [
                         {"id": "gate", "action": {"type": "approval", "input": {
@@ -431,9 +459,24 @@ esac
                 row = query()["items"][0]
                 self.assertEqual(row["state"], "SUCCESS")
                 details = query("inspect", run=row["run"])
-                self.assertTrue(details["items"])
+                self.assertEqual([(r["title"], r["state"]) for r in details["items"]],
+                                 [("first", "Completed"), ("result.txt", "Artifact")])
                 self.assertNotIn("private", json.dumps(details))
                 self.assertEqual(len([item for item in query()["items"] if "run" in item]), 1)
+
+                self.run_cli(*cli, "workflows", "run", "broken", "--key", "fail-one", "--json", **env)
+                broken = self.source("forge", addr, work_id="broken")
+                for _ in range(100):
+                    row = broken()["items"][0]
+                    if row["state"] == "ERROR":
+                        break
+                    time.sleep(.1)
+                self.assertEqual(row["state"], "ERROR")
+                failed = broken("inspect", run=row["run"])
+                self.assertEqual([(r["title"], r["state"]) for r in failed["items"]],
+                                 [("stop", "Failed"), ("later", "Not reached")])
+                self.assertNotIn("private", json.dumps(failed))
+                self.assertEqual([r["run"] for r in broken()["items"] if "run" in r], [row["run"]])
 
                 self.run_cli(*cli, "workflows", "run", "gated", "--key", "hold-one", "--json", **env)
                 gate = self.source("forge", addr, work_id="gated")

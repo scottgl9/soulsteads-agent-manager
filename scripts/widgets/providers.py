@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import ssl
+import stat
 import subprocess
 import time
 from urllib.parse import urlencode, urlsplit
@@ -49,6 +50,13 @@ def read_json(path):
     return json.loads(raw)
 
 
+def private(path, directory=False):
+    info = path.lstat()
+    check = stat.S_ISDIR if directory else stat.S_ISREG
+    if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise ValueError("Use an owned private directory (0700) and configuration (0600)")
+
+
 class Provider:
     def __init__(self, cfg):
         self.cfg = cfg
@@ -56,6 +64,12 @@ class Provider:
         self.runs = {}
         self.kind = cfg["kind"]
         self.target = cfg.get("target", cfg.get("agent"))
+        self.identity = None
+        if "client_identity" in cfg:
+            require(self.kind == "report" and "path" not in cfg and "credential_env" not in cfg)
+            self.identity = Path(cfg["client_identity"])
+            require(self.identity.is_absolute())
+            private(self.identity)
         if self.kind == "harness":
             require(all(Path(cfg[k]).is_absolute() for k in ("binary", "config", "home")))
         elif self.kind == "manager":
@@ -72,7 +86,9 @@ class Provider:
             require(u.port != 0 and not any(c.isspace() for c in cfg["origin"]))
             require(u.path in ("", "/") and (u.scheme == "https" or
                     u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1", "::1")))
-            if self.kind not in ("report", "skillstore") or u.scheme == "https":
+            if self.identity:
+                require(u.scheme == "https")
+            elif self.kind not in ("report", "skillstore") or u.scheme == "https":
                 require(cfg.get("credential_env"))
         if self.kind == "messaging":
             require(re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", cfg["target"]))
@@ -87,6 +103,9 @@ class Provider:
         u = self.url
         if u.scheme == "https":
             context = ssl.create_default_context(cafile=self.cfg.get("ca_file"))
+            if self.identity:
+                private(self.identity)
+                context.load_cert_chain(self.identity, password=b"")
             conn = http.client.HTTPSConnection(u.hostname, u.port, context=context, timeout=4)
         else:
             conn = http.client.HTTPConnection(u.hostname, u.port, timeout=4)
@@ -434,15 +453,25 @@ class Provider:
         require(time.monotonic() - checked <= 60)
         detail = self.http("/api", {"method": "inspect", "params": {"run_id": run}})["result"]
         require(detail["run_id"] == run and detail["work_id"] == work)
-        rows = [item(s["function_name"], "Failed" if s.get("error") else
-                     "Completed" if s.get("completed_at") else "Started",
-                     fields(s, "function_id", "started_at", "completed_at")) for s in detail["steps"][:100]]
+        workflow = detail.get("workflow") or {}
+        if workflow.get("steps"):
+            rows = [item(step["id"], clean(step.get("state") or "unknown").replace("_", " ").capitalize(),
+                         fields(step, "action", "started_at", "completed_at"))
+                    for step in workflow["steps"][:100]]
+        else:
+            rows = [item(s["function_name"], "Failed" if s.get("error") else
+                         "Completed" if s.get("completed_at") else "Started",
+                         fields(s, "function_id", "started_at", "completed_at")) for s in detail["steps"][:100]]
         output = detail.get("output")
-        if isinstance(output, dict):
-            for artifact in (output.get("artifacts") or [])[:30]:
+        if workflow and isinstance(output, dict) and "output" in output:
+            output = output["output"]
+        artifacts = output.get("artifacts") if isinstance(output, dict) else None
+        if isinstance(artifacts, list):
+            for artifact in artifacts[:30]:
                 if isinstance(artifact, dict):
-                    rows.append(item(artifact.get("name") or "Artifact", "Artifact",
-                                     fields(artifact, "id", "object_id", "size")))
+                    name = clean(artifact.get("name")) or clean(artifact.get("path")).split("/")[-1]
+                    rows.append(item(name or "Artifact", "Artifact",
+                                     fields(artifact, "id", "object_id", "size", "bytes")))
         return {"items": rows}
 
     def skills(self):
@@ -536,6 +565,8 @@ class Provider:
         for key, value in list(raw.get("metrics", {}).items())[:32]:
             if isinstance(value, (str, int, float)):
                 result["metrics"][clean(key, 64)] = clean(value)
+        if self.cfg["view"] == "billing":
+            return result
         for field in ("items", "reviews", "events"):
             result[field] = [item(r["title"], r.get("state"), r.get("detail"),
                                   **select(r, "id", "task", "session", "at", "expires"))

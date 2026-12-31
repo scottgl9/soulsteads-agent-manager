@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/widgets"))
 from serve import Denied, Registry, private
 from report_file import publish
 import resource_report
+import billing_report as billing
 
 BASE = dict(id="source", agent="atlas", resource="work", node="east",
             origin="https://private.example", credential_env="PRIVATE_TOKEN")
@@ -25,7 +26,86 @@ def fixture(kind, **cfg):
     return registry(kind, **cfg).sources["source"][1]
 
 
+class BillingTest(unittest.TestCase):
+    since = billing.timestamp("2025-01-01T00:00:00Z")
+    until = billing.timestamp("2025-01-02T00:00:00Z")
+    event = dict(timestamp=since.isoformat(), spans=[dict(request_id="a"*32, endpoint="chat")],
+                 fields={"message": "request body completed", "class": "batch", "total_tokens": 11})
+    receipt = dict(agent="atlas", request_id="a"*32, cost_microusd=0)
+
+    def metrics(self, events, receipts):
+        report = billing.reconcile("atlas", events, receipts, self.since, self.until, "batch")
+        self.assertNotIn("a"*32, json.dumps(report))
+        return report["metrics"]
+
+    def test_unique_final_events_in_period_and_class(self):
+        other = dict(self.event, span=dict(request_id="b"*32))
+        events = [self.event, self.event, dict(other, timestamp=self.until.isoformat()),
+                  dict(other, span=dict(request_id="c"*32), fields={**other["fields"], "class": "other"}),
+                  dict(self.event, fields=dict(message="attempt completed"))]
+        data = self.metrics(events, [self.receipt, self.receipt])
+        self.assertEqual(data["Reconciled spend (USD)"], "$0.000000")
+        self.assertEqual(data["Reported tokens"], 11)
+        self.assertEqual(data["Receipts / final requests"], "1 / 1")
+        self.assertEqual(self.metrics([], [])["Reconciled spend (USD)"], "Unknown")
+
+    def test_partial_coverage_never_implies_a_total(self):
+        failed = dict(self.event, span=dict(request_id="b"*32),
+                      fields={"message": "request stream failed", "class": "batch"})
+        data = self.metrics([self.event, failed], [dict(self.receipt, cost_microusd=1234567),
+                                                  dict(self.receipt, request_id="c"*32)])
+        self.assertEqual(data["Reconciled spend (USD)"], "Unknown")
+        self.assertEqual(data["Matched charges (USD)"], "$1.234567")
+        self.assertEqual(data["Requests missing receipts"], 1)
+        self.assertEqual(data["Unmatched receipts"], 1)
+        self.assertEqual(data["Token samples"], 1)
+
+    def test_require_complete_interval_and_explicit_class(self):
+        with self.assertRaises(ValueError):
+            billing.reconcile("atlas", [], [], self.until, self.since)
+        with self.assertRaises(ValueError):
+            billing.timestamp("2025-01-01T00:00:00")
+        with self.assertRaises(ValueError):
+            self.metrics([dict(self.event, fields={"message": "request body completed"})], [])
+
+    def test_malformed_or_conflicting_inputs(self):
+        for change in [dict(cost_microusd=v) for v in (-1, True, 1.2, 10**13, 1)] + [
+                dict(agent="other"), dict(request_id="unknown"), dict(prompt="private")]:
+            with self.assertRaises(ValueError):
+                self.metrics([self.event], [self.receipt, {**self.receipt, **change}])
+        with self.assertRaises(ValueError):
+            self.metrics([self.event, dict(self.event, timestamp=self.until.isoformat())], [])
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "charges.jsonl"
+            for raw in ['{"agent":"one","agent":"two"}', " " * (billing.MAX_LINE + 1), "[]",
+                        '{"amount":NaN}']:
+                path.write_text(raw)
+                with self.assertRaises(ValueError):
+                    list(billing.records([path]))
+
+
 class WidgetTest(unittest.TestCase):
+    def test_client_identity_is_private_and_only_for_https_reports(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pem = Path(tmp) / "client.pem"
+            pem.touch(mode=0o600)
+            cfg = dict(BASE, kind="report", view="billing", client_identity=str(pem))
+            del cfg["credential_env"]
+            def create(**changes):
+                return Registry(dict(version=1, sources=[{**cfg, **changes}]))
+            r = create()
+            self.assertNotIn(tmp, json.dumps(r.handle({"op": "manifest"})))
+            for changes in [dict(kind="router"), dict(origin="http://localhost"), dict(path="/local"),
+                            dict(credential_env="KEY"), dict(client_identity="client.pem")]:
+                with self.assertRaises(Denied):
+                    create(**changes)
+            pem.chmod(0o644)
+            with self.assertRaises(ValueError):
+                create()
+            with self.assertRaises(ValueError):
+                r.sources["source"][1].report()
+
+
     @patch("providers.subprocess.run")
     def test_harness_approval_coverage_and_older_reports(self, run):
         p = fixture("harness", binary="/bin/harness", config="/test", home="/home")

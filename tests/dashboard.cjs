@@ -113,6 +113,14 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   write("report.json",JSON.stringify({version:1,agent:"external",observed:Date.now(),
     items:[{title:"Independent session",state:"running"}],events:[event,event]}));
   add("report",{resource:"hermes",target:"external",path:file("report.json"),view:"sessions"});
+  const request_id = randomBytes(16).toString("hex");
+  write("audit.jsonl",JSON.stringify({timestamp:"2025-01-01T00:00:00Z",
+    span:{request_id,endpoint:"chat"},fields:{message:"request body completed",class:"batch",total_tokens:11}}));
+  write("charges.jsonl",JSON.stringify({agent:"atlas",request_id,cost_microusd:3500}));
+  execFileSync("/usr/bin/python3",["-B",path.resolve(__dirname,"../scripts/widgets/billing_report.py"),
+    "atlas",file("spend.json"),"--audit",file("audit.jsonl"),"--receipts",file("charges.jsonl"),
+    "--since","2025-01-01T00:00:00Z","--until","2025-01-02T00:00:00Z","--class","batch"],{cwd:root,env});
+  add("report",{id:"spend",resource:"router",path:file("spend.json"),view:"billing"});
   if (process.env.WIDGET_CGROUP) {
     execFileSync("/usr/bin/python3",["-B",path.resolve(__dirname,"../scripts/widgets/resource_report.py"),
       "atlas",file("usage.json"),"service="+process.env.WIDGET_CGROUP,"--once","--interval","1"],{cwd:root,env});
@@ -178,7 +186,7 @@ with open_persistence(profile_scope(), eager=True) as db:
   policy("west",["router"]);
   write("manager/fleet.toml",["east","west","missing"].map(id =>
     '[[machine]]\nid="'+id+'"\ngroup="Lab"\nlocal="'+file(id+".toml")+'"\n').join("") +
-    sources.filter(s => ["workboard","messaging","computer"].includes(s.id)).map(s =>
+    sources.filter(s => ["workboard","messaging","computer","forge"].includes(s.id)).map(s =>
       '[[app]]\nnode="east"\nresource="'+s.resource+'"\nname="'+s.kind+'"\nurl="'+s.origin+'/"\n'+
       (s.kind==="messaging"?'chat_agents={atlas="build"}\n':"")).join(""));
   write("widgets.json",JSON.stringify({version:1,sources}));
@@ -386,11 +394,19 @@ with open_persistence(profile_scope(), eager=True) as db:
     await see("Average CPU cores");
     await see("Current memory (MiB)");
   }
+  assert.equal(await page.getByText("$0.003500").count(),0);
+  await addWidget("billing");
+  await see("$0.003500");
+  assert.equal(await page.getByRole("region",{name:"Model spend"}).getByText("$0.003500").count(),2);
+  assert.equal(await page.getByText(request_id).count(),0);
   await addWidget("metrics");
   await see("probe 31 ms");
   await addWidget("workflows");
   await see("compile");
   await see("nightly");
+  const forgeLink = page.getByRole("link",{name:"Open run in Forge"}).first();
+  assert.equal(await forgeLink.getAttribute("href"),origin + "/#/runs/run-1");
+  assert.equal(await forgeLink.getAttribute("rel"),"noopener noreferrer");
   await page.getByRole("button",{name:"Inspect run"}).first().click();
   await see("build binary");
   await see("build.log");
@@ -453,6 +469,7 @@ with open_persistence(profile_scope(), eager=True) as db:
   await page.locator("#widget-tasks").waitFor();
   assert.equal(await page.getByText("Private memory").count(),0);
   assert.equal(await page.getByText("Independent session").count(),0);
+  assert.equal(await page.getByText("$0.003500").count(),0);
   await addWidget("catalog");
   await page.goto(url);
   await click("Dashboard");
