@@ -6,7 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/widgets"))
 from serve import Denied, Registry, private
@@ -26,6 +26,23 @@ def fixture(kind, **cfg):
 
 
 class WidgetTest(unittest.TestCase):
+    @patch("providers.subprocess.run")
+    def test_harness_approval_coverage_and_older_reports(self, run):
+        p = fixture("harness", binary="/bin/harness", config="/test", home="/home")
+        stats = dict(tool_counts=dict(attempts=4, ok=3), runs_started=2, usage={}, coverage=dict(skipped_live=1))
+        def read():
+            run.side_effect = [Mock(stdout=json.dumps(data)) for data in
+                               [{"work": []}, {"agent_id": "atlas", "sessions": []}, stats]]
+            return p.sessions()["metrics"]
+        self.assertNotIn("Longest wait (ms)", read())
+        stats["approval_waits"] = dict(requests=2, measured=0, total_ms=None, longest_ms=None)
+        self.assertEqual(read()["Measured approval wait (ms)"], "Unknown")
+        stats["approval_waits"].update(measured=1, total_ms=0, longest_ms=0)
+        data = read()
+        self.assertEqual(data["Longest wait (ms)"], 0)
+        self.assertEqual(data["Measured waits / recorded"], "1 / 2")
+        self.assertEqual(data["Tools OK / attempts"], "75.0%")
+
     def test_delivery_reads_only_the_selected_agent_summary(self):
         with self.assertRaises(ValueError):
             registry("messaging", target="build", view="delivery", send=True)
