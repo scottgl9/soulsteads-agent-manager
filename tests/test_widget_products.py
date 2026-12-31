@@ -216,16 +216,21 @@ class Products(unittest.TestCase):
                              "requests_per_minute": 60, "burst": 60, "max_in_flight": 1}]})
         with self.service(addr, os.environ["ROUTER_BIN"], config):
             for _ in range(60):
-                if call(addr, "/status", self.key)["routes"]["local"]["last_probe"]:
+                if call(addr, "/status", self.key)["routes"]["local"]["state"] in ("ready", "serving"):
                     break
                 time.sleep(.1)
+            else:
+                self.fail("The local model did not finish qualification")
             call(addr, "/v1/chat/completions", self.key, {"model": "small",
                  "messages": [{"role": "user", "content": "private"}]})
             raw = call(addr, "/status", self.key)
-            result = self.source("router", addr)()
+            result = self.source("router", addr, audit=True)()
             self.assertEqual(result["metrics"]["requests_total"], raw["requests_total"])
             self.assertGreater(result["metrics"]["requests_total"], 0)
             self.assertIn("total_tokens 11", result["items"][0]["detail"])
+            self.assertEqual(result["metrics"]["Final requests observed"], 1)
+            self.assertEqual(result["metrics"]["Reported tokens"], 11)
+            self.assertEqual(result["metrics"]["Token samples / final requests"], "1 / 1")
             self.assertNotIn("private", json.dumps(result))
             self.assertNotIn(self.key, json.dumps(result))
 
