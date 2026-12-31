@@ -328,7 +328,30 @@ class Provider:
                         for s in schedules[:50] if s["context"]["work_id"] == params.get("work_id", s["context"]["work_id"]))
         except (Denied, OSError, ValueError, KeyError, http.client.HTTPException):
             rows.append(item("Schedules", "Unavailable"))
-        return {"items": rows, "events": events}
+        data = {"items": rows, "events": events}
+        active = {r["run_id"]: r["work_id"] for r in runs if r["status"] in ("PENDING", "ENQUEUED", "DELAYED")}
+        if active:
+            try:
+                data["reviews"] = self.forge_reviews(active)
+            except (Denied, OSError, ValueError, KeyError, TypeError, http.client.HTTPException):
+                data["reviews_unavailable"] = True
+        return data
+
+    def forge_reviews(self, active):
+        # Forge lists pending approvals for the entire credential. Match only
+        # active runs in this source's bounded, work-filtered result.
+        response = self.http("/api", {"method": "approvals", "params": {"state": "pending", "limit": 100}})
+        now = int(time.time() * 1000)
+        reviews = []
+        for row in response["result"]["approvals"][:100]:
+            run = row["run_id"]
+            expires = row.get("expires_ms")
+            if (run not in active or row["state"] != "pending" or row["actionable"] is not True
+                    or (expires is not None and (type(expires) is not int or expires <= now))):
+                continue
+            detail = active[run] + " · " + fields(row, "owner", "step", "run_id", "approval_id")
+            reviews.append(item(row["title"], "Pending", detail, expires=expires))
+        return reviews
 
     def inspect(self, run):
         require(run in self.runs)

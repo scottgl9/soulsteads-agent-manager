@@ -73,7 +73,11 @@ test("dashboard keeps source grants, layouts and private panels separate", async
         route:ttl < 0 ? "Expired review" : "Review export",agent:"atlas",expires_in_seconds:ttl,approved:false,stale_policy:false
       }))}));
     } else if (req.url === "/api" && json.method === "runs") {
-      res.end(JSON.stringify({result:{runs:[{run_id:"run-1",work_id:"deploy",status:"failed",failure:{step:"compile"}}]}}));
+      res.end(JSON.stringify({result:{runs:[{run_id:"run-1",work_id:"deploy",status:"failed",failure:{step:"compile"}},
+        {run_id:"run-2",work_id:"deploy",status:"PENDING"}]}}));
+    } else if (req.url === "/api" && json.method === "approvals") {
+      res.end(JSON.stringify({result:{approvals:[{run_id:"run-2",state:"pending",actionable:true,
+        title:"Review staging rollout",expires_ms:Date.now()+120000}]}}));
     } else if (req.url === "/api" && json.method === "inspect" && json.params.run_id === "run-1") {
       res.end(JSON.stringify({result:{run_id:"run-1",work_id:"deploy",steps:[{function_name:"build binary",error:"redacted"}],
         output:{artifacts:[{name:"build.log"}]}}}));
@@ -204,6 +208,7 @@ with open_persistence(profile_scope(), eager=True) as db:
   await see("Session resumed");
   assert.equal(await page.getByText(/Session resumed/).count(),1);
   await see("Current links unknown");
+  await see("Review staging rollout");
   if (process.env.HERMES_PYTHON) {
     await see("Hermes demo");
     assert.equal(await page.getByText("Private instructions").count(),0);
@@ -247,7 +252,7 @@ with open_persistence(profile_scope(), eager=True) as db:
   await addWidget("workflows");
   await see("compile");
   await see("nightly");
-  await click("Inspect run");
+  await page.getByRole("button",{name:"Inspect run"}).first().click();
   await see("build binary");
   await see("build.log");
   await addWidget("preview");
