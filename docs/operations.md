@@ -381,8 +381,9 @@ headers in place. Close the viewer to unload it.
 
 #### Open an agent's current chat from Agents
 
-Use a Manager build with `chat_agents` and a Messaging build with
-[`#agent-` links](https://github.com/soulsteads/soulsteads-agent-messaging/blob/main/docs/PRIVATE-WORKSPACE.md#link-to-an-agents-current-chat).
+Use a Manager build with `chat_agents` and a compatible Messaging build
+with `#agent-` links ([Messaging #407](https://github.com/soulsteads/soulsteads-agent-messaging/pull/407)).
+Messaging v0.9.1 requires opening Workspace instead.
 In **Settings**, add a Messaging component with a logical agent ID.
 Select **Continue to application** and enter the browser-reachable
 Workspace root URL. Use a private HTTPS URL when the browser is on a

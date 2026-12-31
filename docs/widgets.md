@@ -47,12 +47,12 @@ packages. The installer does not start or configure it.
    key login. The adapter signs in to Workspace itself. Use a dedicated
    deployment or account if the key grants broader access than intended.
    Every signed-in owner of this Manager can use all registered sources.
-   Layout scopes are filters, never permission boundaries.
+   Layout scopes are filters, never permission boundaries. The Dashboard pauses actions while fleet or app status is unresolved; registration grants remain separate.
 
 3. Create a new private file outside the checkout, for example
    `$HOME/.config/manager-widgets.json`, with mode 0600. Replace the sample
    identifiers, origin and target. The target is Workspace's own agent ID.
-   Use the same ID in the app's `chat_agents` map for direct chat links.
+   Use the same ID in the app's `chat_agents` map for direct chat links with a compatible Messaging build containing [#407](https://github.com/soulsteads/soulsteads-agent-messaging/pull/407). Messaging v0.9.1 requires opening Workspace instead.
 
    ```json
    {
@@ -94,7 +94,7 @@ packages. The installer does not start or configure it.
    recent turns. To grant text sending, explicitly change `send` to `true`
    and restart the adapter. Refresh and reopen the conversation.
 
-The adapter checks the current conversation and revision before sending.
+During an inventory refresh, chat drafts remain in the tab and actions pause. Check the conversation after the source is confirmed. A send with an unresolved acknowledgement remains unconfirmed even if the same source reconnects. The adapter checks the current conversation and revision before sending.
 Workspace checks the revision at admission. If an acknowledgement is lost,
 Manager keeps the draft in memory and does not retry. Use **Check conversation**
 and verify the transcript before sending again. If the registration disappears,
@@ -116,7 +116,7 @@ may require keys with powers beyond what their widgets expose.
 | Kind | What to configure and expect |
 | --- | --- |
 | `workboard` | Set `project`, `origin` and a dashboard viewer key. The board filters by project and assignee, groups by state, shows blockers and optional `metadata.due_at`, and links to the issue. Metrics reflect the current snapshot. |
-| `harness` | Set absolute paths for `binary`, `home` and `config` on the adapter host. The agent ID must match. Use a dedicated observer config with the same workspace and literal provider URL. The CLI receives only HOME and PATH. Work, history and seven-day usage come from read-only commands. The optional context estimate previews a one-byte input for the first session. Live writers can prevent that estimate. |
+| `harness` | Set absolute paths for `binary`, `home` and `config` on the adapter host. The agent ID must match. Use a dedicated observer config with the same workspace and literal provider URL. The CLI receives only HOME and PATH. Work, history and seven-day usage come from read-only commands. Live work metadata requires a compatible Harness build containing [#267](https://github.com/soulsteads/soulsteads-agent-harness/pull/267); older builds may report it as Unknown. The optional context estimate previews a one-byte input for the first session. Live writers can prevent that estimate. |
 | `gateway` | Use an operator with console inventory access. A view-only account can receive empty lists. Manager shows pending decisions and expiring grants without grant keys. Expired, approved and stale-policy requests drop out. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
 | `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Spend requires a billing report. |
 | `forge` | Use a reader credential. Optionally restrict to one `work_id`. Approval inbox matches the latest 100 pending requests to active runs in the 20 most recent results for this scope. It shows titles, owners, steps, IDs and any expiry. Keep sensitive data out of approval titles. Make decisions in Forge. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Use the displayed run ID in Forge to open the original artifacts. |

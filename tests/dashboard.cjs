@@ -184,6 +184,31 @@ with open_persistence(profile_scope(), eager=True) as db:
     await page.getByLabel("Widget type").selectOption(id);
     await click("Add widget");
   };
+  async function holdFleet(check, map = fleet => fleet) {
+    let release, seen, deadline;
+    const pending = new Promise(resolve => { release = resolve; });
+    const intercepted = new Promise((resolve, reject) => {
+      seen = resolve;
+      deadline = setTimeout(() => reject(Error("Fleet refresh was not intercepted")), 15000);
+    });
+    await page.route("**/api/fleet", async route => {
+      const response = await route.fetch();
+      const fleet = await response.json();
+      clearTimeout(deadline);
+      seen();
+      await pending;
+      await route.fulfill({response, json:map(fleet)});
+    }, {times:1});
+    try {
+      await page.locator("#refresh").click();
+      await intercepted;
+      await see("Actions paused.");
+      await check();
+    } finally {
+      clearTimeout(deadline);
+      release();
+    }
+  }
   async function login() {
     await page.goto(url);
     await page.getByLabel("Access key").fill(key);
@@ -225,6 +250,48 @@ with open_persistence(profile_scope(), eager=True) as db:
     await click("Send");
     await page.waitForFunction(() => document.querySelector(".widget-turn p:last-child")?.textContent.includes("Hello from Manager"));
     assert.equal(await prompt.inputValue(),"");
+    const send = page.getByRole("button",{name:"Send",exact:true});
+    let pausedSends = 0;
+    const observeSend = request => {
+      if (new URL(request.url()).pathname === "/api/widgets" &&
+          request.method() === "POST" && request.postDataJSON().op === "send") pausedSends++;
+    };
+    page.on("request", observeSend);
+    try {
+      await prompt.fill("Unsent during refresh");
+      await holdFleet(async () => {
+        assert(await send.isDisabled());
+        await send.dispatchEvent("click");
+        assert.equal(await prompt.inputValue(),"Unsent during refresh");
+        assert.equal(pausedSends,0);
+      });
+      await see("Inventory checked. Check the conversation before sending.");
+      assert(await send.isDisabled());
+      await click("Check conversation");
+      await page.waitForFunction(() => {
+        const button = [...document.querySelectorAll(".widget button")].find(b => b.textContent === "Send");
+        return button && !button.disabled;
+      });
+      assert.equal(await prompt.inputValue(),"Unsent during refresh");
+      await holdFleet(async () => {
+        assert(await send.isDisabled());
+        await send.dispatchEvent("click");
+        assert.equal(pausedSends,0);
+      }, fleet => fleet.map(machine => machine.id === "east"
+        ? {...machine, online:false, resources:[]} : machine));
+      await see("Source disconnected.");
+      assert(await send.isDisabled());
+      assert.equal(await prompt.inputValue(),"Unsent during refresh");
+      assert.equal(await page.locator(".widget-turn").count(),0);
+      assert.equal(pausedSends,0);
+      await click("Close");
+      await page.locator("#refresh").click();
+      await click("Open conversation");
+      await page.waitForFunction(() => document.querySelectorAll(".widget-turn").length === 1);
+      assert.equal(pausedSends,0);
+    } finally {
+      page.off("request", observeSend);
+    }
     // Admit a second turn at the real service, then drop its HTTP acknowledgement.
     let sends = 0;
     await page.route("**/api/widgets", async route => {
@@ -240,6 +307,54 @@ with open_persistence(profile_scope(), eager=True) as db:
     await click("Check conversation");
     await page.waitForFunction(() => document.querySelectorAll(".widget-turn").length === 2);
     assert.equal(sends,1);
+    await click("Close");
+    await page.unroute("**/api/widgets");
+    await click("Open conversation");
+    await page.waitForFunction(() => document.querySelectorAll(".widget-turn").length === 2);
+    let releaseAck, admitted, deadline;
+    const ack = new Promise(resolve => { releaseAck = resolve; });
+    const accepted = new Promise((resolve,reject) => {
+      admitted = resolve;
+      deadline = setTimeout(() => reject(Error("Send was not admitted")),15000);
+    });
+    let dispatches = 0;
+    await page.route("**/api/widgets", async route => {
+      if (route.request().postDataJSON().op !== "send") return route.continue();
+      dispatches++;
+      const response = await route.fetch();
+      clearTimeout(deadline);
+      admitted();
+      await ack;
+      await route.fulfill({response});
+    });
+    try {
+      await prompt.fill("Acknowledgement during refresh");
+      await click("Send");
+      await accepted;
+      await holdFleet(async () => {
+        assert(await send.isDisabled());
+        assert.equal(dispatches,1);
+      }, fleet => fleet.map(machine => machine.id === "east"
+        ? {...machine, online:false, resources:[]} : machine));
+      await see("Source disconnected. Send status unknown.");
+      releaseAck();
+      await page.locator("#refresh").click();
+      await click("Check conversation");
+      await page.waitForFunction(() => document.querySelectorAll(".widget-turn").length === 3);
+      assert.equal(await prompt.inputValue(),"Acknowledgement during refresh");
+      await see("Check the transcript before sending again.");
+      const dialog = page.waitForEvent("dialog");
+      const attempt = click("Send");
+      const confirm = await dialog;
+      assert.match(confirm.message(), /last send was not confirmed/);
+      await confirm.dismiss();
+      await attempt;
+      assert.equal(dispatches,1,"no automatic replay or retry without confirmation");
+    } finally {
+      clearTimeout(deadline);
+      releaseAck();
+      await page.unroute("**/api/widgets");
+    }
     await click("Close");
   }
   await click("Edit layout");
@@ -261,6 +376,23 @@ with open_persistence(profile_scope(), eager=True) as db:
   await see("No active browser session");
   idle = false;
   await click("Start preview");
+  await page.locator(".widget-results img").waitFor();
+  let frameRequests = 0;
+  const observeFrame = request => {
+    if (new URL(request.url()).pathname === "/api/widgets" &&
+        request.method() === "POST" && request.postDataJSON().op === "frame") frameRequests++;
+  };
+  page.on("request", observeFrame);
+  try {
+    await holdFleet(async () => {
+      assert.equal(await page.locator(".widget-results img").count(),0);
+      const count = frameRequests;
+      await wait(1600);
+      assert.equal(frameRequests,count,"preview does not poll during unresolved inventory");
+    });
+  } finally {
+    page.off("request", observeFrame);
+  }
   await page.locator(".widget-results img").waitFor();
   await click("Stop preview");
   const count = frames;

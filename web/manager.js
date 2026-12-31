@@ -456,6 +456,7 @@
     storageSelection = null;
     absentBindings.clear();
     loading.clear();
+    vaultFleetPending = false;
     discovery = null;
     inspectedHermes = null;
     setupDefaults = null;
@@ -621,30 +622,34 @@
       throw error;
     }
   }
-  let fleetRead = 0;
+  let fleetRead = 0, vaultFleetPending = false;
   async function refreshVaultInventory(revokedMachines = []) {
     const current = session;
     const token = activeVaultSession();
     const started = Date.now();
     if (!key) return;
     const request = ++fleetRead;
+    vaultFleetPending = true;
     if (revokedMachines.length) {
       const affected = new Set(revokedMachines);
       fleet = fleet.map(machine => machine.vault_ssh && affected.has(machine.id)
         ? {...machine, online: false, vault_ssh_status: "unavailable", resources: []} : machine);
       updateBindingObservations();
-      publishRefresh("");
     }
+    publishRefresh("");
     try {
       const data = await api("fleet");
       if (session !== current || token !== vaultSession || request !== fleetRead) return;
       absorbSource("fleet", data, started);
-      publishRefresh("");
     } catch (error) {
       if (session !== current || token !== vaultSession || request !== fleetRead) return;
       if (error.message === "401") logout(authMode === "account" ? "Your session ended. Sign in again." : "Access key not accepted.");
       else if (!revokedMachines.length) {
         absorbSource("fleet", null, started);
+      }
+    } finally {
+      if (session === current && request === fleetRead) {
+        vaultFleetPending = false;
         publishRefresh("");
       }
     }
@@ -661,6 +666,7 @@
     const vaultToken = activeVaultSession();
     const request = ++fleetRead;
     const started = Date.now();
+    vaultFleetPending = false;
     let refreshedFleet = null;
     const endpoints = Object.keys(sources);
     for (const name of endpoints) loading.add(name);
@@ -3200,7 +3206,7 @@
     }
     if (tab === "Dashboard") {
       $("scope").textContent = "Widgets";
-      dashboard.show(out, {fleet, apps, receipts, readAt, available, loading});
+      dashboard.show(out, {fleet, apps, receipts, readAt, available, loading, vaultFleetPending});
       return;
     }
     if (tab === "Software") {
