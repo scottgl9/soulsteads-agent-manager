@@ -66,8 +66,8 @@ browser navigation.
 
 1. On a machine you administer, set up the [restricted node helper](operations.md#additional-machines). Record its policy ID, SSH username and port, and get its **host public key** from a trusted console or operator. That host key is different from your SSH login key.
 2. Unlock **Vault**, then open **Machines → Add machine**. Enter the hostname or IP, the policy ID, and the connection details. Review the host public key before saving.
-3. Restart Agent Manager to load the saved machine. Manager has not contacted the machine or granted it any access yet.
-4. Open the new machine and choose **Open Vault**. In **Add credential**, store the SSH login **private** key (or reuse a Vault credential), then under **SSH bindings** review and approve it for that machine. Authorize the matching login public key on the remote host using the restricted helper command.
+3. The machine appears immediately. Manager waits for binding approval before contacting it.
+4. Choose **Open Vault** in the confirmation dialog or on the new machine. In **Add credential**, store the SSH login **private** key (or reuse a Vault credential), then under **SSH bindings** review and approve it for that machine. Authorize the matching login public key on the remote host using the restricted helper command.
 
 The hostname or IP identifies the machine in the console; the stable ID still links its policies and receipts. Manager never uses ordinary SSH identities as a fallback for these enrollments. Browser enrollments are saved separately in the private Manager state directory as `enrolled-machines.json`; include it with the fleet configuration backup. It stores only connection details and **public** host pins. Private keys are only in the encrypted Vault, not in enrollment records. Remove an enrollment from that file while Manager is stopped (keep a backup), then revoke the separate binding in Vault.
 
