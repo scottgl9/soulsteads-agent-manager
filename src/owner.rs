@@ -5,6 +5,7 @@ mod owner_input;
 
 use crate::identity::Error as AuthError;
 use crate::identity::factors::{Engine, Factors, Manage, Start, Subject, Verify};
+use crate::identity::mfa_policy::{Policy as MfaPolicy, State as MfaState};
 use anyhow::{Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 pub(crate) use owner_input::{valid_password, valid_username};
@@ -37,6 +38,8 @@ pub(crate) struct Account {
     hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     factors: Option<Factors>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mfa: Option<MfaState>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -315,6 +318,7 @@ fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option
     let record = Account {
         username: credentials.username.clone(),
         factors: None,
+        mfa: None,
         hash,
     };
     let mut temp = tempfile::Builder::new()
@@ -338,6 +342,9 @@ fn account_binding(account: &Account) -> [u8; 32] {
     digest.update((account.username.len() as u64).to_be_bytes());
     digest.update(account.username.as_bytes());
     digest.update(account.hash.as_bytes());
+    if let Some(mfa) = &account.mfa {
+        digest.update(mfa.revision.as_bytes());
+    }
     if let Some(factors) = &account.factors {
         digest.update(factors.generation.as_bytes());
     }
@@ -416,6 +423,7 @@ pub(crate) fn change_account(root: &Path, change: &AccountChange) -> Result<()> 
         username: change.username.clone(),
         hash,
         factors: old.factors,
+        mfa: old.mfa,
     };
     save_account(root, &updated)
 }
@@ -434,6 +442,44 @@ fn save_account(root: &Path, updated: &Account) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn mfa_state(root: &Path) -> Result<MfaState, AuthError> {
+    Ok(account(root)
+        .map_err(|_| AuthError::Unavailable)?
+        .ok_or(AuthError::Denied)?
+        .mfa
+        .unwrap_or_default())
+}
+
+pub(crate) fn save_mfa_policy(
+    root: &Path,
+    binding: Option<[u8; 32]>,
+    revision: Uuid,
+    policy: MfaPolicy,
+) -> Result<MfaState, AuthError> {
+    policy.validate()?;
+    let _lock = enrollment_lock(root).map_err(|_| AuthError::Unavailable)?;
+    let mut current = account(root)
+        .map_err(|_| AuthError::Unavailable)?
+        .ok_or(AuthError::Denied)?;
+    if binding.is_some_and(|b| account_binding(&current) != b) {
+        return Err(AuthError::Denied);
+    }
+    let previous = current.mfa.take().unwrap_or_default();
+    if previous.revision != revision {
+        return Err(AuthError::Conflict);
+    }
+    if previous.policy == policy {
+        return Ok(previous);
+    }
+    let state = MfaState {
+        revision: Uuid::new_v4(),
+        policy,
+    };
+    current.mfa = Some(state.clone());
+    save_account(root, &current).map_err(|_| AuthError::Unavailable)?;
+    Ok(state)
+}
+
 pub(crate) fn second_step(
     root: &Path,
     engine: &Engine,
@@ -445,11 +491,17 @@ pub(crate) fn second_step(
     if account_binding(&account) != binding {
         return Err(AuthError::Denied);
     }
-    account
-        .factors
-        .filter(Factors::enabled)
-        .map(|record| engine.start(Subject::Owner(binding), &record, Start::Primary))
-        .transpose()
+    if let Some(record) = account.factors.filter(Factors::enabled) {
+        return engine
+            .start(Subject::Owner(binding), &record, Start::Primary)
+            .map(Some);
+    }
+    if account.mfa.is_some_and(|s| s.policy.owner) {
+        return engine
+            .require_setup(Subject::Owner(binding), false)
+            .map(Some);
+    }
+    Ok(None)
 }
 
 pub(crate) enum SignIn {
@@ -467,6 +519,23 @@ pub(crate) fn verify_factor(
         .map_err(|_| AuthError::Unavailable)?
         .ok_or(AuthError::Denied)?;
     let binding = account_binding(&account);
+    if let Verify::Enroll { ticket, action } = request {
+        if !account.mfa.as_ref().is_some_and(|s| s.policy.owner) {
+            return Err(AuthError::Denied);
+        }
+        let record = account.factors.get_or_insert_with(Factors::default);
+        let (reply, change) = engine.setup_only(
+            ticket,
+            Subject::Owner(binding),
+            record,
+            &account.username,
+            action,
+        )?;
+        if change.is_some() {
+            save_account(root, &account).map_err(|_| AuthError::Unavailable)?;
+        }
+        return Ok(SignIn::Challenge(reply));
+    }
     let record = account.factors.as_mut().ok_or(AuthError::Denied)?;
     match request {
         Verify::Passkey { username } if account.username == username => Ok(SignIn::Challenge(
@@ -499,7 +568,9 @@ pub(crate) fn manage_factor(
     if account_binding(&account) != binding {
         return Err(AuthError::Denied);
     }
-    let (result, changed) = engine.manage(
+    let required = account.mfa.as_ref().is_some_and(|s| s.policy.owner);
+    let (result, changed) = engine.manage_protected(
+        required,
         account.factors.get_or_insert_with(Factors::default),
         Subject::Owner(binding),
         &account.username,

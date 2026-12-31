@@ -3878,6 +3878,7 @@
       }
       if (result.challenge) {
         result = await window.ManagerFactors.complete(result, body => ownerRequest("verify",body));
+        if (result.changed) { $("problem").textContent = window.ManagerFactors.enrolled; return; }
       }
       if (!opaqueSession(result.session)) throw new Error("Invalid session");
       token = result.session;

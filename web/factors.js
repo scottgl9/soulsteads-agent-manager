@@ -95,7 +95,39 @@ window.ManagerFactors = (() => {
       code.focus();
     });
   }
+  async function enroll(step, send) {
+    const choice = await new Promise((resolve, reject) => {
+      const dialog = open("Verification required");
+      function select(action) { resolve(action); dialog.close(); }
+      dialog.append(node("p","Your sign-in policy requires a passkey or authenticator. Add a method, then sign in again."),
+        button("Set up authenticator", () => select({op:"start_totp"})));
+      if (supported && step.webauthn) {
+        const form = node("form");
+        const label = node("label","Passkey name");
+        const name = node("input");
+        name.required = true;
+        name.maxLength = 64;
+        name.placeholder = "Work laptop";
+        label.append(name);
+        form.append(label,node("button","Add passkey"));
+        form.onsubmit = event => {
+          event.preventDefault();
+          select({op:"start_passkey",label:name.value});
+        };
+        dialog.append(form);
+      }
+      dialog.append(button("Cancel", () => dialog.close()));
+      dialog.addEventListener("close", () => reject(new Error("cancelled")), {once:true});
+      dialog.showModal();
+    });
+    const setup = action => send({op:"enroll",ticket:step.challenge,action});
+    const start = await setup(choice);
+    const proof = start.secret ? await promptProof(start) : await passkey(start.options,true);
+    return setup({op:"confirm",challenge:start.challenge,proof});
+  }
+  const enrolled = "Method added. Sign in again. If you just used a code, wait for the next one.";
   async function complete(step, send) {
+    if (step.enroll) return enroll(step,send);
     if (!step.challenge) return step;
     return send({op:"finish",challenge:step.challenge,proof:await promptProof(step)});
   }
@@ -139,13 +171,15 @@ window.ManagerFactors = (() => {
     async function load() {
       const methods = await send({op:"status"});
       body.replaceChildren(node("p","Use a passkey or an authenticator app to protect sign-in. Changes require a sign-in within the last five minutes and end all sessions."));
-      if (methods.totp) row("Authenticator enabled",button("Remove authenticator",() => remove(methods.totp,"authenticator")));
+      const last = methods.required && Number(!!methods.totp) + methods.passkeys.length === 1;
+      if (methods.required) body.append(node("p","Verification is required. Keep at least one method enrolled."));
+      if (methods.totp) row("Authenticator enabled",last ? node("span","Required") : button("Remove authenticator",() => remove(methods.totp,"authenticator")));
       else body.append(button("Set up authenticator",() => run(async () => {
         const step = await send({op:"start_totp"});
         const proof = await promptProof(step);
         return send({op:"confirm",challenge:step.challenge,proof});
       })));
-      for (const key of methods.passkeys) row(key.label,button("Remove passkey",() => remove(key.id,key.label)));
+      for (const key of methods.passkeys) row(key.label,last ? node("span","Required") : button("Remove passkey",() => remove(key.id,key.label)));
       if (!methods.webauthn || !supported) {
         body.append(node("p","Passkeys require the Manager HTTPS hostname and a compatible browser."));
       } else if (methods.passkeys.length < 8) {
@@ -170,5 +204,5 @@ window.ManagerFactors = (() => {
     }
     body.append(button("Manage sign-in methods",() => run(load)));
   }
-  return {supported, complete, settings};
+  return {supported, complete, settings, enrolled};
 })();

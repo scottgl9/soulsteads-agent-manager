@@ -1230,6 +1230,66 @@ async fn owner_verify(
     }
 }
 
+fn recent_owner(app: &App, headers: &axum::http::HeaderMap) -> Result<[u8; 32], Code> {
+    let desktop = desktop::request(app, headers, "POST")?;
+    let token = desktop::credential(headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
+    let sessions = app
+        .owner_sessions
+        .lock()
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let binding = owner::binding(app.paths.state())
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::UNAUTHORIZED)?;
+    if !sessions.active_bound(&token, owner::Setup::Account, Some(binding)) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    if !sessions.recent(&token) {
+        return Err(Code::CONFLICT);
+    }
+    Ok(binding)
+}
+
+async fn mfa_policy(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>, Code> {
+    let token = native_owner(&app, &headers)?;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let state = owner::mfa_state(app.paths.state()).map_err(Code::from)?;
+    Ok(Json(json!(state)))
+}
+
+async fn change_mfa_policy(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(state): Json<crate::identity::mfa_policy::State>,
+) -> Result<Json<Value>, Code> {
+    let binding = recent_owner(&app, &headers)?;
+    let mut team = state.policy.clone();
+    team.owner = false;
+    if team != Default::default() {
+        app.team
+            .as_ref()
+            .ok_or(Code::BAD_REQUEST)?
+            .validate_policy(&state.policy)
+            .await
+            .map_err(Code::from)?;
+    }
+    if recent_owner(&app, &headers)? != binding {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let result = owner::save_mfa_policy(
+        app.paths.state(),
+        Some(binding),
+        state.revision,
+        state.policy,
+    )
+    .map_err(Code::from)?;
+    Ok(Json(json!({"changed":result.revision!=state.revision})))
+}
+
 async fn owner_factors(
     State(app): State<App>,
     headers: axum::http::HeaderMap,
@@ -2015,6 +2075,12 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner", get(owner_status))
         .route("/api/owner/setup", post(owner_setup))
         .route("/api/owner/login", post(owner_login))
+        .route(
+            "/api/owner/mfa-policy",
+            get(mfa_policy)
+                .post(change_mfa_policy)
+                .layer(DefaultBodyLimit::max(96 * 1024)),
+        )
         .route(
             "/api/owner/verify",
             post(owner_verify).layer(DefaultBodyLimit::max(32 * 1024)),

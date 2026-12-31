@@ -14,6 +14,7 @@ use tokio_postgres::{Client, Transaction};
 use uuid::Uuid;
 
 pub(crate) struct Service {
+    root: std::path::PathBuf,
     pub(super) cfg: Config,
     pub(super) flows: super::google::Flows,
     dummy_hash: String,
@@ -51,7 +52,9 @@ impl Attempts {
     }
 }
 
-#[derive(Deserialize, Serialize, clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(
+    Deserialize, Serialize, clap::ValueEnum, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug,
+)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum Role {
     Viewer,
@@ -134,15 +137,16 @@ impl Service {
             return Ok(None);
         }
         Config::read(&path)
-            .and_then(Self::new)
+            .and_then(|cfg| Self::new(cfg, root))
             .map(Some)
             .map_err(|_| anyhow::anyhow!("invalid private team-access.json"))
     }
-    pub(super) fn new(cfg: Config) -> Result<Self> {
+    pub(super) fn new(cfg: Config, root: &std::path::Path) -> Result<Self> {
         let dummy_hash = crate::owner::hash_password(&Uuid::new_v4().to_string())
             .map_err(|_| Error::Unavailable)?;
         Ok(Self {
             cfg,
+            root: root.to_owned(),
             flows: Default::default(),
             dummy_hash,
             slots: Semaphore::new(12),
@@ -150,6 +154,34 @@ impl Service {
             auth: Arc::new(Semaphore::new(3)),
             attempts: Mutex::default(),
         })
+    }
+    pub(super) fn session_tag(&self) -> Result<String> {
+        Ok(crate::owner::mfa_state(&self.root)?.tag(self.cfg.provider_tag()))
+    }
+    pub async fn validate_policy(&self, policy: &super::mfa_policy::Policy) -> Result<()> {
+        policy.validate()?;
+        if policy
+            .applications
+            .iter()
+            .any(|id| !self.cfg.applications.iter().any(|app| app.client_id == *id))
+        {
+            return Err(Error::Invalid);
+        }
+        let (_permit, db) = self.client().await?;
+        let accounts: std::collections::HashSet<String> = db
+            .query("SELECT id FROM accounts", &[])
+            .await?
+            .into_iter()
+            .map(|r| r.get(0))
+            .collect();
+        if policy
+            .administrators
+            .union(&policy.purchase_approvers)
+            .any(|id| !accounts.contains(&id.to_string()))
+        {
+            return Err(Error::Invalid);
+        }
+        Ok(())
     }
     pub fn audience(&self) -> &str {
         &self.cfg.audience
@@ -242,22 +274,25 @@ impl Service {
                     (a.factors::json->>'otp') IS NOT NULL,
                     coalesce(json_array_length(a.factors::json->'keys'),0)
                  FROM accounts a ORDER BY a.username LIMIT 1001",
-                &[&self.cfg.audience, &self.cfg.provider_tag()],
+                &[&self.cfg.audience, &self.session_tag()?],
             )
             .await?;
         if users.len() > 1000 {
             return Err(Error::Unavailable);
         }
+        let grants = bindings(&client, &self.cfg, None).await?;
+        let policy = crate::owner::mfa_state(&self.root)?.policy;
         let accounts = users
             .iter()
             .map(|row| {
-                Ok(json!({"id":row.try_get::<_,String>(0)?,
+                let id: String = row.try_get(0)?;
+                let required = policy.required(&id, &grants)?;
+                Ok(json!({"id":id, "mfa_required":required,
                     "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?,
                     "sessions":row.try_get::<_,i64>(3)?,
                     "totp":row.try_get::<_,bool>(4)?,"passkeys":row.try_get::<_,i32>(5)?}))
             })
             .collect::<Result<Vec<_>>>()?;
-        let grants = bindings(&client, &self.cfg, None).await?;
         let applications=self.cfg.applications.iter().map(|a|json!({"scope":a.scope(),"policy":a.policy(),"application":true,"redirect_uri":a.redirect_uri})).collect::<Vec<_>>();
         Ok(
             json!({"accounts":accounts,"bindings":grants,"applications":applications,"targets":crate::node::team::targets(fleet)}),
@@ -436,6 +471,35 @@ impl Service {
                 self.issue(engine, &mut db, id.clone(), *revision, true, Some(attempt))
                     .await
             }
+            Verify::Enroll { ticket, action } => {
+                let subject = engine.setup_subject(ticket)?;
+                let Subject::Team(id, revision) = &subject else {
+                    return Err(Error::Denied);
+                };
+                let tx = db.transaction().await?;
+                let row=tx.query_opt("SELECT username,factors FROM accounts WHERE id=$1 AND revision=$2 AND enabled FOR UPDATE",&[id,revision]).await?.ok_or(Error::Denied)?;
+                let grants = bindings(&tx, &self.cfg, Some(id)).await?;
+                if grants.is_empty()
+                    || !crate::owner::mfa_state(&self.root)?
+                        .policy
+                        .required(id, &grants)?
+                {
+                    return Err(Error::Denied);
+                }
+                let mut record = load_factors(&row, 1)?;
+                let (reply, change) = engine.setup_only(
+                    ticket,
+                    subject.clone(),
+                    &mut record,
+                    row.try_get(0)?,
+                    action,
+                )?;
+                if let Some(name) = change {
+                    self.change_factors(&tx, id, &record, name).await?;
+                }
+                tx.commit().await?;
+                Ok(reply)
+            }
             Verify::Google => Err(Error::Denied),
         }
     }
@@ -449,12 +513,13 @@ impl Service {
         let (_slot, mut db) = self.client().await?;
         let tx = db.transaction().await?;
         let hash = digest(token)?;
+        let state = crate::owner::mfa_state(&self.root)?;
         let row = tx.query_opt(
             "SELECT a.id,a.username,a.revision,a.factors,s.authenticated_at>clock_timestamp()-interval '5 minutes'
              FROM accounts a JOIN sessions s ON s.account=a.id AND s.revision=a.revision
              WHERE s.digest=$1 AND s.audience=$2 AND s.provider_tag=$3 AND a.enabled
              AND s.expires_at>clock_timestamp() FOR UPDATE OF a,s",
-            &[&hash, &self.cfg.audience, &self.cfg.provider_tag()],
+            &[&hash, &self.cfg.audience, &state.tag(self.cfg.provider_tag())],
         )
         .await?
         .ok_or(Error::Denied)?;
@@ -463,7 +528,10 @@ impl Service {
             return Err(Error::Conflict);
         }
         let mut record = load_factors(&row, 3)?;
-        let (reply, change) = engine.manage(
+        let grants = bindings(&tx, &self.cfg, Some(&id)).await?;
+        let required = state.policy.required(&id, &grants)?;
+        let (reply, change) = engine.manage_protected(
+            required,
             &mut record,
             Subject::Team(id.clone(), row.try_get(2)?),
             row.try_get(1)?,
@@ -471,21 +539,31 @@ impl Service {
             action,
         )?;
         if let Some(name) = change {
-            tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id])
-                .await?;
-            for key in record.credential_ids() {
-                tx.execute(
-                    "INSERT INTO passkey_owners(credential,account) VALUES($1,$2)",
-                    &[&key, &id],
-                )
-                .await?;
-            }
-            save_factors(&tx, &id, &record).await?;
-            invalidate(&tx, &id).await?;
-            event(&tx, &self.cfg, &id, name, Some(&id)).await?;
+            self.change_factors(&tx, &id, &record, name).await?;
         }
         tx.commit().await?;
         Ok(reply)
+    }
+
+    async fn change_factors(
+        &self,
+        tx: &Transaction<'_>,
+        id: &str,
+        record: &Factors,
+        name: &str,
+    ) -> Result<()> {
+        tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id])
+            .await?;
+        for key in record.credential_ids() {
+            tx.execute(
+                "INSERT INTO passkey_owners(credential,account) VALUES($1,$2)",
+                &[&key, &id],
+            )
+            .await?;
+        }
+        save_factors(tx, id, record).await?;
+        invalidate(tx, id).await?;
+        event(tx, &self.cfg, id, name, Some(id)).await
     }
 
     async fn issue(
@@ -505,13 +583,8 @@ impl Service {
                 &[&id, &revision],
             )
             .await?;
-        let assigned = tx
-            .query_opt(
-                "SELECT 1 FROM bindings WHERE account=$1 AND audience=$2 LIMIT 1",
-                &[&id, &self.cfg.audience],
-            )
-            .await?
-            .is_some();
+        let grants = bindings(&tx, &self.cfg, Some(&id)).await?;
+        let assigned = !grants.is_empty();
         if !(verified && current.is_some() && assigned) {
             event(
                 &tx,
@@ -524,6 +597,7 @@ impl Service {
             tx.commit().await?;
             return Err(Error::Denied);
         }
+        let state = crate::owner::mfa_state(&self.root)?;
         let current = current.ok_or(Error::Denied)?;
         let mut record = load_factors(&current, 0)?;
         if let Some(proof) = attempt {
@@ -540,6 +614,12 @@ impl Service {
                 Start::Primary
             };
             return engine.start(Subject::Team(id, revision), &record, start);
+        } else if state.policy.required(&id, &grants)? {
+            let reply =
+                engine.require_setup(Subject::Team(id.clone(), revision), current.try_get(1)?)?;
+            event(&tx, &self.cfg, &id, "mfa_setup_required", Some(&id)).await?;
+            tx.commit().await?;
+            return Ok(reply);
         }
         let token = format!(
             "team.{}{}",
@@ -557,7 +637,7 @@ impl Service {
                 &self.cfg.audience,
                 &id,
                 &revision,
-                &self.cfg.provider_tag(),
+                &state.tag(self.cfg.provider_tag()),
             ],
         )
         .await?;
@@ -574,7 +654,7 @@ impl Service {
                 "SELECT a.id,a.username FROM accounts a JOIN sessions s
             ON s.account=a.id AND s.revision=a.revision WHERE s.digest=$1 AND s.audience=$2
             AND s.provider_tag=$3 AND a.enabled AND s.expires_at>clock_timestamp() FOR SHARE OF a,s",
-                &[&digest(token)?, &self.cfg.audience,&self.cfg.provider_tag()],
+                &[&digest(token)?, &self.cfg.audience,&self.session_tag()?],
             )
             .await?
             .ok_or(Error::Denied)?;

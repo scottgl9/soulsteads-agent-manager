@@ -147,7 +147,7 @@ async fn login(
 }
 
 fn login_reply(app: &App, session: Value) -> Result<Response, Code> {
-    if app.direct_console || session.get("challenge").is_some() {
+    if app.direct_console || session.get("session").is_none() {
         return Ok(Json(session).into_response());
     }
     with_cookie(

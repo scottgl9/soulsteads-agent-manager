@@ -145,7 +145,9 @@
       const request = useKey ? verify({op:"passkey",username})
         : send({username,password:byId("password").value},true);
       byId("password").value = "";
-      token = (await window.ManagerFactors.complete(await request,verify)).session || "";
+      const reply = await window.ManagerFactors.complete(await request,verify);
+      if (reply.changed) return clear(window.ManagerFactors.enrolled);
+      token = reply.session || "";
       await refresh();
     } catch (error) {
       clear(error.message === "cancelled" || error.name === "NotAllowedError" ? "Verification cancelled or expired. Sign in again."
@@ -172,7 +174,7 @@
     (async () => {
       if (byId("google")) {
         const step = await verify({op:"google"}).catch(() => null);
-        if (step) await window.ManagerFactors.complete(step,verify);
+        if (step && (await window.ManagerFactors.complete(step,verify)).changed) return clear(window.ManagerFactors.enrolled);
       }
       await refresh();
     })().catch(() => clear("")).finally(() => { byId("submit").disabled = false; });

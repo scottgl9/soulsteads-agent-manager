@@ -1553,3 +1553,9 @@ iframe {
 .factor-dialog input { font-size: 1.2rem; letter-spacing: .2em; }
 .factor-dialog canvas { width: min(100%, 240px); margin: auto; image-rendering: pixelated; }
 .factor-dialog code { display: block; padding: 8px; overflow-wrap: anywhere; }
+.mfa-policy > div, .mfa-policy fieldset { display: grid; gap: 10px; min-width: 0; }
+.mfa-policy fieldset { border: 1px solid var(--line); border-radius: 8px; }
+.mfa-policy label { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.mfa-policy input[type="checkbox"] { width: auto; margin: 0; }
+.mfa-policy button { justify-self: start; }
+.mfa-policy .row { margin-block: 10px; gap: 14px; flex-wrap: wrap; }

@@ -2,6 +2,7 @@
 mod config;
 pub(crate) mod factors;
 pub(crate) mod google;
+pub(crate) mod mfa_policy;
 pub(crate) mod products;
 mod service;
 
@@ -365,7 +366,7 @@ async fn execute(args: Args) -> Result<()> {
         | Command::SetRole { .. } => {
             let fleet = crate::transport::Fleet::load(&crate::paths::ManagerPaths::user(&root))
                 .map_err(|_| Error::Invalid)?;
-            let service = Service::new(cfg)?;
+            let service = Service::new(cfg, &root)?;
             let change = match args.command {
                 Command::Access => {
                     println!("{}", service.list(&fleet).await?);

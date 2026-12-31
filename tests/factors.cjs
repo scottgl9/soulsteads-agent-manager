@@ -147,6 +147,85 @@ async function run() {
       await field("Six-digit authenticator code").fill(code(key));
       await button("Verify").click();
     };
+    if (process.argv.includes("--policy")) {
+      assert(profile);
+      const policy = (...args)=>JSON.parse(execFileSync(bin,["mfa-policy",root,...args]));
+      const member = cli("list").trim().split("\n").map(JSON.parse).find(a=>a.username===username);
+      assert(!policy().policy.owner);
+      await page.goto(origin+"/team");
+      await login(username);
+      await button("Manage sign-in methods").waitFor();
+      async function teamCookie() {
+        const found=(await context.cookies(origin)).find(c=>c.name==="__Host-soulsteads-manager-team");
+        assert(found);
+        return found.name+"="+found.value;
+      }
+      const oldSession=await teamCookie();
+      const binding=(await api("team",{op:"session"},200,oldSession)).assignments[0].id;
+      const verifier=random();
+      const request={response_type:"code",client_id:app.client_id,redirect_uri:app.redirect_uri,
+        code_challenge_method:"S256",code_challenge:sha256(verifier).toString("base64url"),state:random()};
+      const callback=new URL((await api("team",{op:"authorize",binding,request},200,oldSession)).redirect);
+      const client={client_id:app.client_id,client_secret:secret};
+      const token=await api("identity/token",{...client,grant_type:"authorization_code",code_verifier:verifier,
+        code:callback.searchParams.get("code"),redirect_uri:app.redirect_uri});
+      const active=async()=>(await api("identity/introspect",{...client,token:token.access_token})).active;
+      assert(await active());
+      await page.goto(origin);
+      await login("owner");
+      await button("Settings").click();
+      await button("Manage verification policy").click();
+      await field("Manager owner").check();
+      await field("app:board").check();
+      await button("Save verification policy").click();
+      await field("Username").waitFor();
+      assert(policy().policy.owner && policy().policy.applications.includes("board"));
+      await api("team",{op:"session"},401,oldSession);
+      assert(!await active());
+      console.log("PASS activating policy ends earlier Manager and product access");
+      await login("owner");
+      await page.getByRole("dialog",{name:"Verification required"}).waitFor();
+      await register();
+      await page.getByText(/Method added/).waitFor();
+      await login("owner",true);
+      await methods(true);
+      await page.getByText("Laptop",{exact:true}).waitFor();
+      assert.equal(await button("Remove passkey").count(),0);
+      execFileSync(bin,["owner-factors",root,"--reset"]);
+      await stop();
+      await start();
+      const pending=await api("owner/login",{username:"owner",password});
+      assert(pending.enroll);
+      await api("owner/verify",{op:"enroll",ticket:pending.challenge,action:{op:"status"}},401);
+      console.log("PASS owner enrollment, passwordless MFA and recovery without disabling policy");
+      await page.goto(origin+"/team");
+      await login(username);
+      await page.getByRole("dialog",{name:"Verification required"}).waitFor();
+      const team=await enroll();
+      await page.getByText(/Method added/).waitFor();
+      await signInCode(username,team.key);
+      await methods(false);
+      await page.getByText("Authenticator enabled",{exact:true}).waitFor();
+      const cookie=await teamCookie();
+      const manage=(action,status)=>api("team",{op:"factors",action},status,cookie);
+      const state=await manage({op:"status"},200);
+      assert(state.totp && state.required);
+      await manage({op:"remove",id:state.totp},409);
+      cli("reset-factors",username);
+      assert((await api("team/login",{username,password})).enroll);
+      policy("--role","operator");
+      assert((await api("team/login",{username,password})).ok);
+      for (const [flag,target] of [["--administrator",member.id],["--purchase-approver",member.id],["--role","member"]]) {
+        policy(flag,target);
+        assert((await api("team/login",{username,password})).enroll);
+      }
+      policy("--clear");
+      assert(!await active());
+      assert((await api("team/login",{username,password})).ok);
+      assert.deepEqual(errors,[]);
+      console.log("PASS managed app, administrator, approver and role selection, last factor protection and opt-out");
+      return;
+    }
     const oldOwner = (await api("owner/login",{username:"owner",password})).session;
     assert(oldOwner);
     await page.goto(origin);

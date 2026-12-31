@@ -63,6 +63,7 @@ pub(crate) enum Subject {
 pub(crate) enum Verify {
     Passkey { username: String },
     Finish { challenge: Uuid, proof: Proof },
+    Enroll { ticket: Uuid, action: Manage },
     Google,
 }
 #[derive(Deserialize)]
@@ -94,6 +95,10 @@ pub(crate) enum Start {
 }
 
 enum Ceremony {
+    Setup {
+        google: bool,
+        started: bool,
+    },
     Login {
         totp: bool,
         state: Option<PasskeyAuthentication>,
@@ -255,26 +260,107 @@ impl Engine {
         )?;
         Ok(json!({"challenge":challenge,"totp":totp,"options":options}))
     }
+    // This ticket is never a credential for Manager or for a managed app.
+    pub fn require_setup(&self, subject: Subject, google: bool) -> Result<Value> {
+        let ticket = self.save(
+            subject,
+            Ceremony::Setup {
+                google,
+                started: false,
+            },
+        )?;
+        Ok(json!({"challenge":ticket,"enroll":true,"webauthn":self.supported()}))
+    }
+    pub fn setup_subject(&self, ticket: Uuid) -> Result<Subject> {
+        let pending = self.pending.lock().map_err(|_| Error::Unavailable)?;
+        let item = pending
+            .get(&ticket)
+            .filter(|p| {
+                p.created.elapsed() < LIFETIME && matches!(p.ceremony, Ceremony::Setup { .. })
+            })
+            .ok_or(Error::Denied)?;
+        Ok(item.subject.clone())
+    }
+    pub fn setup_only(
+        &self,
+        ticket: Uuid,
+        subject: Subject,
+        record: &mut Factors,
+        username: &str,
+        action: Manage,
+    ) -> Result<(Value, Option<&'static str>)> {
+        use sha2::{Digest, Sha256};
+        if record.enabled() {
+            return Err(Error::Denied);
+        }
+        {
+            let mut pending = self.pending.lock().map_err(|_| Error::Unavailable)?;
+            let item = pending
+                .get_mut(&ticket)
+                .filter(|p| p.subject == subject && p.created.elapsed() < LIFETIME)
+                .ok_or(Error::Denied)?;
+            let Ceremony::Setup { started, .. } = &mut item.ceremony else {
+                return Err(Error::Denied);
+            };
+            match &action {
+                Manage::StartTotp | Manage::StartPasskey { .. } if !*started => *started = true,
+                Manage::Confirm { .. } if *started => {
+                    pending.remove(&ticket);
+                }
+                _ => return Err(Error::Denied),
+            }
+        }
+        self.manage(
+            record,
+            subject,
+            username,
+            Sha256::digest(ticket.as_bytes()).into(),
+            action,
+        )
+    }
+    pub fn manage_protected(
+        &self,
+        required: bool,
+        record: &mut Factors,
+        subject: Subject,
+        username: &str,
+        session: [u8; 32],
+        action: Manage,
+    ) -> Result<(Value, Option<&'static str>)> {
+        if required
+            && matches!(action, Manage::Remove { .. })
+            && record.keys.len() + usize::from(record.otp.is_some()) <= 1
+        {
+            return Err(Error::Conflict);
+        }
+        let status = matches!(action, Manage::Status);
+        let (mut response, changed) = self.manage(record, subject, username, session, action)?;
+        if status {
+            response["required"] = json!(required);
+        }
+        Ok((response, changed))
+    }
     pub fn resume_google(&self, challenge: Uuid) -> Result<Value> {
         let mut pending = self.pending.lock().map_err(|_| Error::Unavailable)?;
-        let Pending {
-            subject: Subject::Team(..),
-            ceremony:
-                Ceremony::Login {
-                    totp,
-                    google_options,
-                    ..
-                },
-            ..
-        } = pending
+        let item = pending
             .get_mut(&challenge)
-            .filter(|p| p.created.elapsed() < LIFETIME)
-            .ok_or(Error::Denied)?
-        else {
-            return Err(Error::Denied);
-        };
-        let options = google_options.take().ok_or(Error::Denied)?;
-        Ok(json!({"challenge":challenge,"totp":totp,"options":options}))
+            .filter(|p| p.created.elapsed() < LIFETIME && matches!(p.subject, Subject::Team(..)))
+            .ok_or(Error::Denied)?;
+        match &mut item.ceremony {
+            Ceremony::Setup { google, .. } if *google => {
+                *google = false;
+                Ok(json!({"challenge":challenge,"enroll":true,"webauthn":self.supported()}))
+            }
+            Ceremony::Login {
+                totp,
+                google_options,
+                ..
+            } => {
+                let options = google_options.take().ok_or(Error::Denied)?;
+                Ok(json!({"challenge":challenge,"totp":totp,"options":options}))
+            }
+            _ => Err(Error::Denied),
+        }
     }
     pub fn attempt(&self, challenge: Uuid, proof: Proof) -> Result<Attempt> {
         let pending = self.take(challenge)?;

@@ -108,6 +108,8 @@ struct Cli {
 enum Command {
     /// Manage accounts and roles for an opt-in team installation.
     Team(identity::Args),
+    /// Inspect or replace required sign-in verification for the owner, roles and managed products.
+    MfaPolicy(identity::mfa_policy::Args),
     /// Show owner factor counts or recover access from the private Manager host.
     OwnerFactors {
         root: PathBuf,
@@ -403,6 +405,7 @@ enum RemoteInstallCommand {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Team(args) => identity::run(args).await?,
+        Command::MfaPolicy(args) => identity::mfa_policy::run(args).await?,
         Command::OwnerFactors { root, reset } => owner::owner_factors(&root, reset)?,
         Command::App { port, open_setup } => {
             #[cfg(target_os = "linux")]
