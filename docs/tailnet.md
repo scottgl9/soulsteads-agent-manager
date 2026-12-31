@@ -59,6 +59,11 @@ a fresh interactive [installation](service.md), the installer offers tailnet
 access when it detects the daemon socket and a compatible build. The default
 is off. With a saved installer you can request binding explicitly.
 
+This option enables direct access to the Manager console; it does not establish
+an HTTPS sign-in origin. Passkeys, Google and managed product sign-in require
+the configured private HTTPS origin described under [service setup](service.md),
+not the Headscale control URL or an assumed device DNS name.
+
 ```bash
 bash install.sh --bind-tailnet --tailnet-hostname manager-office
 ```
