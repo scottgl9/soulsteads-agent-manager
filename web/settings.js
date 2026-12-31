@@ -30,6 +30,10 @@ window.ManagerSettings = (() => {
           const action = a.enabled ? "Disable" : "Enable";
           const count = a.sessions + (a.sessions === 1 ? " active session" : " active sessions");
           const row = box("row", text(a.username + " · " + (a.enabled ? count : "Disabled")));
+          const methods = [];
+          if (a.totp) methods.push("Authenticator");
+          if (a.passkeys) methods.push(a.passkeys + (a.passkeys === 1 ? " passkey" : " passkeys"));
+          row.append(text(methods.join(" · ") || "No Manager factors enrolled"));
           if (a.enabled) row.append(btn("Sign out everywhere", () => {
             if (confirm("Sign " + a.username + " out of Manager and all managed products? They can sign in again with their existing roles.")) {
               load({op:"revoke_sessions",account:a.id});
@@ -246,6 +250,7 @@ window.ManagerSettings = (() => {
     account.append(el("h2", "Owner account"),
       text("Change your username and password. All sessions will need to sign in again."), accountForm);
     out.append(account);
+    window.ManagerFactors?.settings(out, action => api("owner/factors", action), accountChanged);
     if (teamAccess) teamCard(out, {api, el, text, box, btn});
     out.append(box("card", el("h2", "Product and service settings"),
       text("To inspect or change settings for an enrolled product, open Product settings. Host approval is required for product settings."),

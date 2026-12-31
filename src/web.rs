@@ -10,6 +10,7 @@ mod storage;
 mod team;
 use crate::{
     disk::Store as StorageStore,
+    identity::factors::{Engine, Manage, Verify},
     messaging_artifact::NativeProduct,
     node::{
         Request as NodeRequest,
@@ -74,6 +75,7 @@ impl Shared {
 }
 
 struct Shared {
+    factors: Engine,
     team: Option<crate::identity::Service>,
     paths: ManagerPaths,
     current_fleet: std::sync::Mutex<Arc<Fleet>>,
@@ -1091,6 +1093,9 @@ async fn owner_status(
 ) -> Result<Json<Value>, Code> {
     let setup = owner::setup(app.paths.state()).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let mut result = json!({"mode": setup});
+    if app.factors.supported() {
+        result["webauthn"] = json!(true);
+    }
     if app.team.is_some() && setup == owner::Setup::Account {
         result["team_access"] = json!(true);
     }
@@ -1195,7 +1200,65 @@ async fn owner_login(
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let binding = valid.ok_or(Code::UNAUTHORIZED)?;
+    if let Some(step) =
+        owner::second_step(app.paths.state(), &app.factors, binding).map_err(Code::from)?
+    {
+        return Ok(Json(step).into_response());
+    }
     issue_session(&app, &headers, owner::Setup::Account, Some(binding))
+}
+
+async fn owner_verify(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(verify): Json<Verify>,
+) -> Result<Response, Code> {
+    let slot = owner_auth_slot(&app, matches!(verify, Verify::Passkey { .. }))?;
+    let worker = app.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        owner::verify_factor(worker.paths.state(), &worker.factors, verify)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+    .map_err(Code::from)?;
+    match verified {
+        owner::SignIn::Challenge(options) => Ok(Json(options).into_response()),
+        owner::SignIn::Complete(binding) => {
+            issue_session(&app, &headers, owner::Setup::Account, Some(binding))
+        }
+    }
+}
+
+async fn owner_factors(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(action): Json<Manage>,
+) -> Result<Json<Value>, Code> {
+    let desktop = desktop::request(&app, &headers, "POST")?;
+    let token = desktop::credential(&headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
+    let slot = owner_auth_slot(&app, false)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let sessions = app
+            .owner_sessions
+            .lock()
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        let binding = owner::binding(app.paths.state())
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+            .ok_or(Code::UNAUTHORIZED)?;
+        if !sessions.active_bound(&token, owner::Setup::Account, Some(binding)) {
+            return Err(Code::UNAUTHORIZED);
+        }
+        if !matches!(action, Manage::Status) && !sessions.recent(&token) {
+            return Err(Code::CONFLICT);
+        }
+        owner::manage_factor(app.paths.state(), &app.factors, binding, &token, action)
+            .map(Json)
+            .map_err(Code::from)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
 }
 
 async fn owner_change(
@@ -1304,10 +1367,10 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let same_origin = h.get("origin").is_some_and(|v| v == app.origin.as_str());
     let path = req.uri().path();
     let ui_entry = path == "/";
-    // Nothing outside these two method/path pairs accepts a team credential.
+    // The team plane never accepts an owner or Vault session.
     let team_request = app.team.is_some()
         && req.method() == "POST"
-        && matches!(path, "/api/team" | "/api/team/login");
+        && matches!(path, "/api/team" | "/api/team/login" | "/api/team/verify");
     let product_request = app.team.as_ref().is_some_and(|s| s.has_products())
         && !app.direct_console
         && req.method() == "POST"
@@ -1320,7 +1383,10 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         ("GET", "/api/owner")
             | (
                 "POST",
-                "/api/owner/setup" | "/api/owner/login" | "/api/owner/legacy-login"
+                "/api/owner/setup"
+                    | "/api/owner/login"
+                    | "/api/owner/legacy-login"
+                    | "/api/owner/verify"
             )
     );
     let desktop = desktop::request(&app, h, req.method().as_str());
@@ -1888,6 +1954,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         Router::new()
     };
     let app = Arc::new(Shared {
+        factors: Engine::new(paths.state(), &console),
         team,
         csp: app_login::csp(&fleet, direct_console)?,
         direct_console,
@@ -1948,11 +2015,28 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner", get(owner_status))
         .route("/api/owner/setup", post(owner_setup))
         .route("/api/owner/login", post(owner_login))
+        .route(
+            "/api/owner/verify",
+            post(owner_verify).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/api/owner/factors",
+            post(owner_factors).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/owner/change", post(owner_change))
         .route("/api/owner/legacy-login", post(legacy_login))
         .route("/api/owner/logout", post(owner_logout))
         .layer(DefaultBodyLimit::max(4096));
     let router = Router::new()
+        .route(
+            "/factors.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/factors.js"),
+                )
+            }),
+        )
         .route(
             "/local-setup.js",
             get(|| async {

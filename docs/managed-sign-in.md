@@ -53,7 +53,7 @@ Redirect to the fixed Manager origin at `/team` with these URL-encoded query par
 | `code_challenge` | PKCE challenge |
 | `state` | Random browser-bound state |
 
-Manager checks its current session, prompts for login when needed and shows the product origin for explicit approval. A valid grant redirects to the registered callback with a single-use code and the original state. The code expires after 60 seconds. At the callback, reject missing, duplicate, expired or mismatched values. Consume the transaction once. Remove the query from browser history immediately and exclude callback parameters from request logs and referrers.
+Manager checks its current session, verifies any [enrolled sign-in methods](sign-in-security.md) during login and shows the product origin for explicit approval. A valid grant redirects to the registered callback with a single-use code and the original state. The code expires after 60 seconds. At the callback, reject missing, duplicate, expired or mismatched values. Consume the transaction once. Remove the query from browser history immediately and exclude callback parameters from request logs and referrers.
 
 ### Exchange and validate
 

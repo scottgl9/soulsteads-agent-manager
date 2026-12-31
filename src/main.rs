@@ -108,6 +108,12 @@ struct Cli {
 enum Command {
     /// Manage accounts and roles for an opt-in team installation.
     Team(identity::Args),
+    /// Show owner factor counts or recover access from the private Manager host.
+    OwnerFactors {
+        root: PathBuf,
+        #[arg(long)]
+        reset: bool,
+    },
     /// Open the optional native Manager desktop app.
     App {
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
@@ -397,6 +403,7 @@ enum RemoteInstallCommand {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Team(args) => identity::run(args).await?,
+        Command::OwnerFactors { root, reset } => owner::owner_factors(&root, reset)?,
         Command::App { port, open_setup } => {
             #[cfg(target_os = "linux")]
             manager_app::launch(port, open_setup)?;

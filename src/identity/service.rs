@@ -1,3 +1,4 @@
+use super::factors::{Attempt, Engine, Factors, Manage, Start, Subject, Verify};
 use super::{Config, Error, Result, event, invalidate, name};
 use crate::transport::Fleet;
 use serde::{Deserialize, Serialize};
@@ -106,6 +107,22 @@ pub(crate) enum Change {
         account: Uuid,
         enabled: bool,
     },
+}
+
+fn load_factors(row: &tokio_postgres::Row, index: usize) -> Result<Factors> {
+    match row.try_get::<_, Option<&str>>(index)? {
+        None => Ok(Factors::default()),
+        Some(value) => serde_json::from_str(value).map_err(|_| Error::Unavailable),
+    }
+}
+async fn save_factors(tx: &Transaction<'_>, account: &str, record: &Factors) -> Result<()> {
+    let data = serde_json::to_string(record).map_err(|_| Error::Unavailable)?;
+    tx.execute(
+        "UPDATE accounts SET factors=$1 WHERE id=$2",
+        &[&data, &account],
+    )
+    .await?;
+    Ok(())
 }
 
 impl Service {
@@ -221,7 +238,9 @@ impl Service {
             .query(
                 "SELECT a.id,a.username,a.enabled,
                     (SELECT count(*) FROM sessions s WHERE s.account=a.id AND s.audience=$1
-                     AND s.provider_tag=$2 AND s.revision=a.revision AND s.expires_at>clock_timestamp())
+                     AND s.provider_tag=$2 AND s.revision=a.revision AND s.expires_at>clock_timestamp()),
+                    (a.factors::json->>'otp') IS NOT NULL,
+                    coalesce(json_array_length(a.factors::json->'keys'),0)
                  FROM accounts a ORDER BY a.username LIMIT 1001",
                 &[&self.cfg.audience, &self.cfg.provider_tag()],
             )
@@ -234,7 +253,8 @@ impl Service {
             .map(|row| {
                 Ok(json!({"id":row.try_get::<_,String>(0)?,
                     "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?,
-                    "sessions":row.try_get::<_,i64>(3)?}))
+                    "sessions":row.try_get::<_,i64>(3)?,
+                    "totp":row.try_get::<_,bool>(4)?,"passkeys":row.try_get::<_,i32>(5)?}))
             })
             .collect::<Result<Vec<_>>>()?;
         let grants = bindings(&client, &self.cfg, None).await?;
@@ -291,7 +311,12 @@ async fn bindings(
 }
 
 impl Service {
-    pub async fn login(&self, username: String, password: String) -> Result<Value> {
+    pub async fn login(
+        &self,
+        engine: &Engine,
+        username: String,
+        password: String,
+    ) -> Result<Value> {
         if !crate::owner::valid_username(&username)
             || password.is_empty()
             || password.len() > 512
@@ -351,10 +376,11 @@ impl Service {
             .await
             .map_err(|_| Error::Unavailable)?
         };
-        self.issue(&mut client, id, revision, verified).await
+        self.issue(engine, &mut client, id, revision, verified, None)
+            .await
     }
 
-    pub(super) async fn google_session(&self, subject: &str) -> Result<Value> {
+    pub(super) async fn google_session(&self, engine: &Engine, subject: &str) -> Result<Value> {
         let (_permit, mut client) = self.client().await?;
         let row = client
             .query_opt(
@@ -366,24 +392,119 @@ impl Service {
             Some(row) => (row.try_get(0)?, row.try_get(1)?),
             None => (String::new(), 0),
         };
-        self.issue(&mut client, id, revision, true).await
+        self.issue(engine, &mut client, id, revision, true, None)
+            .await
     }
+    pub async fn verify_factor(&self, engine: &Engine, verify: Verify) -> Result<Value> {
+        let (_slot, mut db) = self.client().await?;
+        match verify {
+            Verify::Passkey { username } => {
+                if !crate::owner::valid_username(&username) {
+                    return Err(Error::Denied);
+                }
+                if !self
+                    .attempts
+                    .lock()
+                    .map_err(|_| Error::Unavailable)?
+                    .allow(&username)
+                {
+                    return Err(Error::Busy);
+                }
+                // Externally managed users must authenticate with their provider
+                // before using any registered factor, even a verified passkey.
+                let row = db
+                    .query_opt(
+                        "SELECT id,revision,factors FROM accounts a WHERE username=$1
+                    AND enabled AND password_hash IS NOT NULL AND factors IS NOT NULL
+                    AND EXISTS(SELECT 1 FROM bindings WHERE account=a.id AND audience=$2)",
+                        &[&username, &self.cfg.audience],
+                    )
+                    .await?
+                    .ok_or(Error::Denied)?;
+                let record = load_factors(&row, 2)?;
+                engine.start(
+                    Subject::Team(row.try_get(0)?, row.try_get(1)?),
+                    &record,
+                    Start::PasskeyOnly,
+                )
+            }
+            Verify::Finish { challenge, proof } => {
+                let attempt = engine.attempt(challenge, proof)?;
+                let Subject::Team(id, revision) = &attempt.subject else {
+                    return Err(Error::Denied);
+                };
+                self.issue(engine, &mut db, id.clone(), *revision, true, Some(attempt))
+                    .await
+            }
+            Verify::Google => Err(Error::Denied),
+        }
+    }
+
+    pub async fn manage_factor(
+        &self,
+        engine: &Engine,
+        token: &str,
+        action: Manage,
+    ) -> Result<Value> {
+        let (_slot, mut db) = self.client().await?;
+        let tx = db.transaction().await?;
+        let hash = digest(token)?;
+        let row = tx.query_opt(
+            "SELECT a.id,a.username,a.revision,a.factors,s.authenticated_at>clock_timestamp()-interval '5 minutes'
+             FROM accounts a JOIN sessions s ON s.account=a.id AND s.revision=a.revision
+             WHERE s.digest=$1 AND s.audience=$2 AND s.provider_tag=$3 AND a.enabled
+             AND s.expires_at>clock_timestamp() FOR UPDATE OF a,s",
+            &[&hash, &self.cfg.audience, &self.cfg.provider_tag()],
+        )
+        .await?
+        .ok_or(Error::Denied)?;
+        let id: String = row.try_get(0)?;
+        if !matches!(action, Manage::Status) && !row.try_get::<_, bool>(4)? {
+            return Err(Error::Conflict);
+        }
+        let mut record = load_factors(&row, 3)?;
+        let (reply, change) = engine.manage(
+            &mut record,
+            Subject::Team(id.clone(), row.try_get(2)?),
+            row.try_get(1)?,
+            hash.try_into().map_err(|_| Error::Unavailable)?,
+            action,
+        )?;
+        if let Some(name) = change {
+            tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id])
+                .await?;
+            for key in record.credential_ids() {
+                tx.execute(
+                    "INSERT INTO passkey_owners(credential,account) VALUES($1,$2)",
+                    &[&key, &id],
+                )
+                .await?;
+            }
+            save_factors(&tx, &id, &record).await?;
+            invalidate(&tx, &id).await?;
+            event(&tx, &self.cfg, &id, name, Some(&id)).await?;
+        }
+        tx.commit().await?;
+        Ok(reply)
+    }
+
     async fn issue(
         &self,
+        engine: &Engine,
         client: &mut Client,
         id: String,
         revision: i64,
         verified: bool,
+        attempt: Option<Attempt>,
     ) -> Result<Value> {
         let tx = client.transaction().await?;
         // A reset, reassignment or suspension while a password is being checked invalidates that proof.
         let current = tx
             .query_opt(
-                "SELECT 1 FROM accounts WHERE id=$1 AND revision=$2 AND enabled FOR UPDATE",
+                "SELECT factors,google_sub IS NOT NULL FROM accounts WHERE id=$1 AND revision=$2 AND enabled FOR UPDATE",
                 &[&id, &revision],
             )
-            .await?
-            .is_some();
+            .await?;
         let assigned = tx
             .query_opt(
                 "SELECT 1 FROM bindings WHERE account=$1 AND audience=$2 LIMIT 1",
@@ -391,7 +512,7 @@ impl Service {
             )
             .await?
             .is_some();
-        if !(verified && current && assigned) {
+        if !(verified && current.is_some() && assigned) {
             event(
                 &tx,
                 &self.cfg,
@@ -402,6 +523,23 @@ impl Service {
             .await?;
             tx.commit().await?;
             return Err(Error::Denied);
+        }
+        let current = current.ok_or(Error::Denied)?;
+        let mut record = load_factors(&current, 0)?;
+        if let Some(proof) = attempt {
+            if let Err(error) = engine.verify(&mut record, proof) {
+                event(&tx, &self.cfg, &id, "factor_denied", Some(&id)).await?;
+                tx.commit().await?;
+                return Err(error);
+            }
+            save_factors(&tx, &id, &record).await?;
+        } else if record.enabled() {
+            let start = if current.try_get(1)? {
+                Start::Google
+            } else {
+                Start::Primary
+            };
+            return engine.start(Subject::Team(id, revision), &record, start);
         }
         let token = format!(
             "team.{}{}",
@@ -580,7 +718,7 @@ impl Service {
                 .await?;
             }
             Change::Revoke { binding } => {
-                let row=tx.query_opt("DELETE FROM bindings WHERE audience=$1 AND id=$2 RETURNING account,team,scope,role",
+                let row = tx.query_opt("DELETE FROM bindings WHERE audience=$1 AND id=$2 RETURNING account,team,scope,role",
                     &[audience,&binding.to_string()]).await?.ok_or(Error::Conflict)?;
                 let scope: String = row.try_get(2)?;
                 tx.execute(

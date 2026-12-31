@@ -1,10 +1,10 @@
 # Connect Active Directory and Google to Agent Manager
 
-Complete [team access setup](team-access.md) first. Add either provider or both to the owner-private `team-access.json` at the top level. Manager assigns each account one authentication method and an immutable ID. An administrator explicitly associates a directory object or Google subject with an account and grants access. Neither an email match nor a directory group creates a role.
+Complete [team access setup](team-access.md) first. Add either provider or both to the owner-private `team-access.json` at the top level. Manager assigns each account one primary identity provider and an immutable ID. Users can [add a passkey or an authenticator app](sign-in-security.md) after signing in. An administrator explicitly associates a directory object or Google subject with an account and grants access. Neither an email match nor a directory group creates a role.
 
 ## Upgrade an earlier team database
 
-A fresh `team ROOT init` creates version 2. If you already ran the version 1 implementation, stop Manager, back up the identity database and run this once with the new binary and the original profile.
+A fresh `team ROOT init` creates version 3. For version 1 or 2, stop all Manager processes using the profile, back up the identity database and private Manager state and run this once with the new binary and the original profile.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" upgrade

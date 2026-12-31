@@ -247,6 +247,7 @@ The [current installer](../install.sh) uses these locations for new user service
 | --- | --- |
 | Private state and configuration directory (0700) | `~/.soulsteads/manager` |
 | Access key and optional owner account file (0600) | `key`, `owner-account.json` inside that directory (owner file only when supported and created) |
+| [Authenticator encryption key](sign-in-security.md) (0600) | `authenticator.key` inside that directory after starting authenticator setup |
 | Inventory and receipts | `node.toml`, `fleet.toml`, `activity.db` inside that directory |
 | Executable | `~/.soulsteads/bin/soulsteads-agent-manager` |
 

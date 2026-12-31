@@ -25,3 +25,5 @@ rustc-ice-*.txt
 
 # Local managed sign-in profile contains private connection details.
 team-access.json
+# Private local key used to seal authenticator seeds.
+authenticator.key

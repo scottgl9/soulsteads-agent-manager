@@ -3111,7 +3111,7 @@
     if (tab === "Settings") {
       $("scope").textContent = "Configuration";
       out.dataset.settingsActive = tab;
-      settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: () => logout("Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
+      settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: message => logout(message || "Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
       return;
     }
     if (tab === "Setup") {
@@ -3675,6 +3675,7 @@
   };
   let authMode = "loading";
   let teamAccess = false;
+  let passkeysAvailable = false;
   const ownerRequest = async (path, body, bearer = "") => {
     const request = async signal => {
       const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
@@ -3690,7 +3691,7 @@
       if (!response.ok) throw new Error(String(response.status));
       return response.status === 204 ? null : response.json();
     };
-    return desktop && ["", "logout", "login", "legacy-login"].includes(path)
+    return desktop && ["", "logout", "login", "verify", "legacy-login"].includes(path)
       ? desktopDeadline(request) : request();
   };
   function showAuth(mode) {
@@ -3725,6 +3726,7 @@
     $("signin-retry").hidden = !unavailable;
     $("signin-submit").disabled = mode === "loading" || mode === "unavailable";
     $("owner-enroll").hidden = mode !== "legacy";
+    $("passkey-login").hidden = !account || !passkeysAvailable || !window.ManagerFactors?.supported;
     toggleGenerated();
   }
   function toggleGenerated() {
@@ -3782,6 +3784,7 @@
     $("problem").textContent = "Checking your sign-in…";
     try {
       const result = await ownerRequest("", null, restored);
+      passkeysAvailable = result.webauthn === true;
       showAuth(result.mode);
       teamAccess = result.team_access === true;
       $("team-link").hidden = !teamAccess || desktop;
@@ -3819,6 +3822,24 @@
     window.addEventListener("focus", recheck);
     document.addEventListener("visibilitychange", recheck);
   }
+  $("passkey-login").onclick = async () => {
+    if (busy || authMode !== "account") return;
+    const username = $("owner-username").value.trim();
+    if (!username) { $("owner-username").reportValidity(); return; }
+    $("owner-password").value = "";
+    lock(true);
+    let token;
+    try {
+      const verify = body => ownerRequest("verify", body);
+      const step = await verify({op:"passkey",username});
+      const result = await window.ManagerFactors.complete(step,verify);
+      if (!opaqueSession(result.session)) throw new Error();
+      token = result.session;
+    } catch {
+      $("problem").textContent = "Passkey sign-in did not complete. Check your username and try again.";
+    } finally { lock(false); }
+    if (token) beginSession(token);
+  };
   $("signin").onsubmit = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -3838,7 +3859,7 @@
     if (desktop && !setup) $("problem").textContent = "Signing in…";
     let token;
     try {
-      const result = legacy
+      let result = legacy
         ? await ownerRequest("legacy-login", {}, typedKey)
         : await ownerRequest(setup ? "setup" : "login",
           generate ? { username, generate } : { username, password }, setup ? typedKey : "");
@@ -3855,6 +3876,9 @@
         $("problem").textContent = "Account created. Sign in with your username and password.";
         return;
       }
+      if (result.challenge) {
+        result = await window.ManagerFactors.complete(result, body => ownerRequest("verify",body));
+      }
       if (!opaqueSession(result.session)) throw new Error("Invalid session");
       token = result.session;
     } catch (error) {
@@ -3870,7 +3894,7 @@
             ? authMode === "enrollment"
               ? "Account setup did not complete. Check the one-time enrollment code or issue a new one on the host. Use a valid username and a password of at least 15 characters."
               : "Account setup did not complete. Check the setup key and use a valid username and a password of at least 15 characters."
-            : legacy ? "Could not sign in. Try again." : "Username or password not accepted.";
+            : legacy ? "Could not sign in. Try again." : "Sign-in failed. Check your credentials and verification method.";
       return;
     } finally {
       lock(false);

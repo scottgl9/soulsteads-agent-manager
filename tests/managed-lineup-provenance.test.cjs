@@ -27,10 +27,11 @@ console.log("PASS pure synthetic managed-lineup provenance metadata assertions")
  // import. No credential from the real process or filesystem is read by this fixture.
 const vm=require("node:vm");
 const lineupSource=require("node:fs").readFileSync(require("node:path").join(__dirname,"managed-lineup.cjs"),"utf8");
-function custody(env, expectedLogin, valid=true) {
+function custody(env, expectedLogin, valid=true, totp=false) {
   const stop=new Error("stubbed observation boundary");
   const fakeEnv={UNRELATED_FIXTURE_FLAG:"retained",...env};
   const fakeProcess={env:fakeEnv,argv:["node","fixture","unused-profile","--board-only","--qualification-manifest=unused-manifest"]};
+  if(totp) fakeProcess.argv.push("--totp");
   let observed=false;
   const fakeRequire=name=>{
     if(name==="node:fs") return {readFileSync(){throw new Error("profile read before receipt");}};
@@ -46,6 +47,7 @@ function custody(env, expectedLogin, valid=true) {
       }
       assert.equal(fakeEnv.UNRELATED_FIXTURE_FLAG,"retained");
       assert.equal(args.options.login,expectedLogin);
+      assert.equal(args.options.totp,totp);
       assert.equal(args.expectedPath,"unused-manifest");
       throw stop;
     }};
@@ -60,5 +62,6 @@ function custody(env, expectedLogin, valid=true) {
 }
 custody({TEAM_LDAP_UUID:"synthetic-uuid",TEAM_LDAP_PASSWORD:"synthetic-password",FORGE_TEST_DATABASE_URL:"synthetic-database-url"},"ldaps");
 custody({FORGE_TEST_DATABASE_URL:"synthetic-database-url"},"password");
+custody({},"password",true,true);
 custody({TEAM_LDAP_UUID:"synthetic-uuid"},"ldaps",false);
 console.log("PASS managed-lineup prefix credential custody controls (stubbed observation)");

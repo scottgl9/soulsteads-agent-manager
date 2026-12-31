@@ -3,6 +3,8 @@
 #[path = "../vendor/soulsteads-platform/owner_input.rs"]
 mod owner_input;
 
+use crate::identity::Error as AuthError;
+use crate::identity::factors::{Engine, Factors, Manage, Start, Subject, Verify};
 use anyhow::{Result, ensure};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, password_hash::SaltString};
 pub(crate) use owner_input::{valid_password, valid_username};
@@ -33,6 +35,8 @@ pub(crate) const SESSION_PREFIX: &str = "owner.";
 pub(crate) struct Account {
     username: String,
     hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    factors: Option<Factors>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -62,7 +66,7 @@ pub(crate) fn private_root(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn open_private(root: &Path, name: &str) -> Result<Option<fs::File>> {
+pub(crate) fn open_private(root: &Path, name: &str) -> Result<Option<fs::File>> {
     let file = match OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -78,7 +82,7 @@ fn open_private(root: &Path, name: &str) -> Result<Option<fs::File>> {
             && meta.uid() == crate::policy_edit::owner_uid()
             && meta.mode() & 0o077 == 0
             && meta.nlink() == 1
-            && meta.len() <= 4096,
+            && meta.len() <= if name == ACCOUNT { 128 * 1024 } else { 4096 },
         "invalid private owner state"
     );
     Ok(Some(file))
@@ -88,7 +92,7 @@ pub(crate) fn account(root: &Path) -> Result<Option<Account>> {
     let Some(file) = open_private(root, ACCOUNT)? else {
         return Ok(None);
     };
-    let value: Account = serde_json::from_reader(file.take(4097))?;
+    let value: Account = serde_json::from_reader(file.take(128 * 1024 + 1))?;
     ensure!(
         valid_username(&value.username) && PasswordHash::new(&value.hash).is_ok(),
         "invalid private owner state"
@@ -310,6 +314,7 @@ fn setup_account_locked(root: &Path, credentials: &Credentials) -> Result<Option
     let hash = hash_password(password)?;
     let record = Account {
         username: credentials.username.clone(),
+        factors: None,
         hash,
     };
     let mut temp = tempfile::Builder::new()
@@ -333,6 +338,9 @@ fn account_binding(account: &Account) -> [u8; 32] {
     digest.update((account.username.len() as u64).to_be_bytes());
     digest.update(account.username.as_bytes());
     digest.update(account.hash.as_bytes());
+    if let Some(factors) = &account.factors {
+        digest.update(factors.generation.as_bytes());
+    }
     digest.finalize().into()
 }
 
@@ -407,15 +415,115 @@ pub(crate) fn change_account(root: &Path, change: &AccountChange) -> Result<()> 
     let updated = Account {
         username: change.username.clone(),
         hash,
+        factors: old.factors,
     };
+    save_account(root, &updated)
+}
+
+fn save_account(root: &Path, updated: &Account) -> Result<()> {
     let mut temp = tempfile::Builder::new()
         .prefix(".owner-account-")
         .tempfile_in(root)?;
-    temp.write_all(&serde_json::to_vec(&updated)?)?;
+    let data = serde_json::to_vec(updated)?;
+    ensure!(data.len() <= 128 * 1024, "owner state too large");
+    temp.write_all(&data)?;
     temp.as_file().sync_all()?;
     temp.persist(root.join(ACCOUNT))
         .map_err(|_| anyhow::anyhow!("could not update owner account"))?;
     fs::File::open(root)?.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn second_step(
+    root: &Path,
+    engine: &Engine,
+    binding: [u8; 32],
+) -> Result<Option<serde_json::Value>, AuthError> {
+    let account = account(root)
+        .map_err(|_| AuthError::Unavailable)?
+        .ok_or(AuthError::Denied)?;
+    if account_binding(&account) != binding {
+        return Err(AuthError::Denied);
+    }
+    account
+        .factors
+        .filter(Factors::enabled)
+        .map(|record| engine.start(Subject::Owner(binding), &record, Start::Primary))
+        .transpose()
+}
+
+pub(crate) enum SignIn {
+    Challenge(serde_json::Value),
+    Complete([u8; 32]),
+}
+
+pub(crate) fn verify_factor(
+    root: &Path,
+    engine: &Engine,
+    request: Verify,
+) -> Result<SignIn, AuthError> {
+    let _lock = enrollment_lock(root).map_err(|_| AuthError::Unavailable)?;
+    let mut account = account(root)
+        .map_err(|_| AuthError::Unavailable)?
+        .ok_or(AuthError::Denied)?;
+    let binding = account_binding(&account);
+    let record = account.factors.as_mut().ok_or(AuthError::Denied)?;
+    match request {
+        Verify::Passkey { username } if account.username == username => Ok(SignIn::Challenge(
+            engine.start(Subject::Owner(binding), record, Start::PasskeyOnly)?,
+        )),
+        Verify::Finish { challenge, proof } => {
+            let attempt = engine.attempt(challenge, proof)?;
+            if attempt.subject != Subject::Owner(binding) {
+                return Err(AuthError::Denied);
+            }
+            engine.verify(record, attempt)?;
+            save_account(root, &account).map_err(|_| AuthError::Unavailable)?;
+            Ok(SignIn::Complete(binding))
+        }
+        _ => Err(AuthError::Denied),
+    }
+}
+
+pub(crate) fn manage_factor(
+    root: &Path,
+    engine: &Engine,
+    binding: [u8; 32],
+    session: &Session,
+    request: Manage,
+) -> Result<serde_json::Value, AuthError> {
+    let _lock = enrollment_lock(root).map_err(|_| AuthError::Unavailable)?;
+    let mut account = account(root)
+        .map_err(|_| AuthError::Unavailable)?
+        .ok_or(AuthError::Denied)?;
+    if account_binding(&account) != binding {
+        return Err(AuthError::Denied);
+    }
+    let (result, changed) = engine.manage(
+        account.factors.get_or_insert_with(Factors::default),
+        Subject::Owner(binding),
+        &account.username,
+        Sha256::digest(session.token.as_bytes()).into(),
+        request,
+    )?;
+    if changed.is_some() {
+        save_account(root, &account).map_err(|_| AuthError::Unavailable)?;
+    }
+    Ok(result)
+}
+
+pub(crate) fn owner_factors(root: &Path, reset: bool) -> Result<()> {
+    private_root(root)?;
+    let _lock = enrollment_lock(root)?;
+    let mut account = account(root)?.ok_or_else(|| anyhow::anyhow!("no owner account"))?;
+    if reset {
+        // Always rotate the session binding, even if the last factor was removed.
+        account.factors = Some(Factors::default());
+        save_account(root, &account)?;
+        println!("Owner factors reset. Sign in again and enroll a new factor.");
+    } else {
+        println!("{}", account.factors.unwrap_or_default().summary());
+    }
     Ok(())
 }
 
@@ -485,6 +593,11 @@ impl Sessions {
             .is_some_and(|(expiry, issued_mode, issued_binding)| {
                 *issued_mode == mode && *issued_binding == binding && *expiry > Instant::now()
             })
+    }
+    pub(crate) fn recent(&self, token: &Session) -> bool {
+        self.0.get(token).is_some_and(|(expires, _, _)| {
+            *expires > Instant::now() + TTL - Duration::from_secs(300)
+        })
     }
     pub(crate) fn revoke(&mut self, token: &Session) {
         self.0.remove(token);
@@ -727,6 +840,16 @@ mod tests {
         assert_eq!(sessions.0[&legacy].0, expiry);
         sessions.0.get_mut(&legacy).unwrap().0 = Instant::now();
         assert!(!sessions.active(&legacy, Setup::Legacy));
+    }
+
+    #[test]
+    fn editing_factors_needs_a_recent_sign_in() {
+        let mut sessions = Sessions::default();
+        let token = sessions.issue(Setup::Account, Transport::Browser);
+        assert!(sessions.recent(&token));
+        sessions.0.get_mut(&token).unwrap().0 -= Duration::from_secs(301);
+        assert!(sessions.active(&token, Setup::Account));
+        assert!(!sessions.recent(&token));
     }
 
     #[test]
