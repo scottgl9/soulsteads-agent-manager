@@ -8,7 +8,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     sessions: "Runtime sessions", reviews: "Approval inbox", metrics: "Model Router",
     network: "Network topology", workflows: "Forge workflows", preview: "Computer preview",
     activity: "Activity feed", performance: "Performance", knowledge: "Memory search",
-    catalog: "Software and capabilities", delivery: "Channel delivery"
+    catalog: "Software and capabilities", delivery: "Channel delivery", billing: "Model spend"
   };
   const defaults = ["fleet", "apps", "chat", "tasks", "sessions", "reviews", "network", "activity"];
   const privateViews = new Set(["chat", "preview", "knowledge"]);
@@ -221,6 +221,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     for (const source of readings.keys()) if (!eligible.includes(source) || !wanted(source)) readings.delete(source);
   }
   const wanted = s => s.operations.includes("read") && !privateViews.has(s.view) &&
+    (s.view !== "billing" || cards.has("billing")) &&
     (cards.has(s.view) ||
      (cards.has("activity") && ["report","workboard","forge","router"].includes(s.kind)) ||
      (cards.has("reviews") && ["report","harness","forge"].includes(s.kind)) ||
@@ -398,6 +399,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         const result = readings.get(s);
         const data = result?.data;
         const direct = s.view === id;
+        if (!direct && s.view === "billing") continue;
         const review = id === "reviews" && (data?.reviews?.length || data?.reviews_unavailable);
         const metric = id === "performance" && Object.keys(data?.metrics || {}).length;
         if (!direct && !review && !metric) continue;
@@ -409,6 +411,8 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         area.append(el("small", "Updated " + stamp(data.published || result.observed)));
         if ((direct || metric) && data.metrics) area.append(stats(data.metrics));
         if (data.period && (direct || metric)) area.append(el("small", "Period · " + data.period));
+        if (direct && id === "billing")
+          area.append(el("small", "Amounts cover matched receipts for this source and period. Check coverage before comparing with an invoice."));
         if (direct && s.kind === "messaging" && id === "delivery")
           area.append(el("small", "Workspace covers up to 24 recent turns. Accepted counts completed text replies the connector handled successfully. Recipient delivery is unknown."));
         if (s.view === "sessions" && direct) area.append(el("small", "Only reported activity is shown. Missing tool, context and subagent data is unknown."));
@@ -431,6 +435,11 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
             label.append(open(url, "Open " + row.key));
           }
           if (s.operations.includes("inspect") && row.run) {
+            if (app && s.kind === "forge") {
+              const url = new URL(app.url);
+              url.hash = "/runs/" + encodeURIComponent(row.run);
+              label.append(open(url, "Open run in Forge"));
+            }
             const expanded = inspection?.s === s && inspection.run === row.run;
             label.append(ctl(expanded ? "Hide steps" : "Inspect run", () => {
               if (expanded) { inspection = null; draw(); }

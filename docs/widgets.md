@@ -145,8 +145,8 @@ may require keys with powers beyond what their widgets expose.
 | `workboard` | Set `project`, `origin` and a dashboard viewer key. The board filters by project and assignee, groups by state, shows blockers and optional `metadata.due_at`, and links to the issue. Metrics reflect the current snapshot. |
 | `harness` | Set absolute paths for `binary`, `home` and `config` on the adapter host. The agent ID must match. Use a dedicated observer config with the same workspace and literal provider URL. The CLI receives only HOME and PATH. Work, history and seven-day usage come from read-only commands. Live work metadata requires a compatible Harness build containing [#267](https://github.com/soulsteads/soulsteads-agent-harness/pull/267); older builds may report it as Unknown. Tool success uses all recorded attempts. With Harness [#267](https://github.com/soulsteads/soulsteads-agent-harness/pull/267) and `approval_waits = true` in `[observation]`, the card shows measured waits, recorded requests, their observed total and the longest measured wait. An incomplete sample has gaps. The optional context estimate previews a one-byte input for the first session. Live writers can prevent that estimate. |
 | `gateway` | Use an operator with console inventory access. A view-only account can receive empty lists. Manager shows pending decisions and expiring grants without grant keys. Expired, approved and stale-policy requests drop out. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
-| `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Enable `audit` with `true` to read the protected `/metrics` endpoint. Mean duration and reported token totals cover final request observations since startup. Check the sample counts and dropped observations for gaps. Spend requires a billing report. |
-| `forge` | Use a reader credential. Optionally restrict to one `work_id`. Approval inbox matches the latest 100 pending requests to active runs in the 20 most recent results for this scope. It shows titles, owners, steps, IDs and any expiry. Keep sensitive data out of approval titles. Make decisions in Forge. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Use the displayed run ID in Forge to open the original artifacts. |
+| `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Enable `audit` with `true` to read the protected `/metrics` endpoint. Mean duration and reported token totals cover final request observations since startup. Check the sample counts and dropped observations for gaps. Add [Model spend](model-spend.md) for receipt coverage and charges by period. |
+| `forge` | Use a reader credential. Optionally restrict to one `work_id`. Approval inbox matches the latest 100 pending requests to active runs in the 20 most recent results for this scope. It shows titles, owners, steps, IDs and any expiry. Keep sensitive data out of approval titles. Make decisions in Forge. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Register the Forge dashboard as an app on the same resource. **Open run in Forge** takes you to the original run and its output under your Forge permissions. |
 | `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. An idle browser stops polling. Start a browser in Computer before reconnecting. The adapter accepts no keyboard, pointer or control operation. Register the viewer as the resource’s app. **Open Computer for control** stops the preview and opens the viewer in a new tab. Enter the viewer key there, choose **Take control**, then **Return to agent** when done. Closing the viewer keeps the agent paused. The viewer must be reachable from your browser. A loopback URL on a remote host requires a separately configured private connection. |
 | `hindsight` | Bind one `bank` and label its sharing `scope`. Only a submitted search calls recall. Optionally enable `"browse": true` for **Recent memories**. Clicking it requests up to ten valid facts, source IDs and bank statistics. Scope text is descriptive. Enforce bank permissions at the provider. |
 | `memory` | Use an independent provider accepting a POST with `query` at `/v1/widgets/<id>/search`. Return version 1, the mapped agent, optional `index` status and up to 20 items with title, source and detail. |
@@ -263,7 +263,8 @@ paths and process command lines.
 An independent runtime can publish a small JSON snapshot
 without a Manager library. Use `kind` set to `report` with an absolute `path`
 to a trusted local JSON file, or provide an HTTPS `origin` and `credential_env`
-for GET `/v1/widgets/<id>`. Bind it to the matching enrolled resource. An
+for GET `/v1/widgets/<id>`. A [client certificate](report-sharing.md) also works
+for HTTPS reports. Bind it to the matching enrolled resource. An
 example registration follows.
 
 ```json
@@ -275,7 +276,8 @@ example registration follows.
 ```
 
 Choose a view from `sessions`, `tasks`, `metrics`, `reviews`, `workflows`,
-`network`, `activity`, `performance` or `catalog`. Use the same format for
+`network`, `activity`, `performance`, `delivery`, `billing` or `catalog`.
+The billing view reads only metrics and the period when its card is present. Use the same format for
 Connector delivery health, ACP capabilities, runtime compatibility, measured
 network activity and costs. These values require a
 publisher. No exporter is installed automatically.

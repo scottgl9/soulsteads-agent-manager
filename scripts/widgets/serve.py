@@ -7,11 +7,10 @@ import re
 import secrets
 import signal
 import socketserver
-import stat
 import threading
 import time
 
-from providers import Provider, Denied
+from providers import Provider, Denied, private
 
 ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 VIEWS = {"messaging": "chat", "workboard": "tasks", "harness": "sessions",
@@ -19,14 +18,7 @@ VIEWS = {"messaging": "chat", "workboard": "tasks", "harness": "sessions",
          "computer": "preview", "hindsight": "knowledge", "skillstore": "catalog",
          "home": "catalog", "manager": "catalog", "memory": "knowledge"}
 REPORTS = {"sessions", "tasks", "reviews", "metrics", "workflows", "activity",
-           "catalog", "network", "performance", "delivery"}
-
-
-def private(path, directory=False):
-    info = path.lstat()
-    check = stat.S_ISDIR if directory else stat.S_ISREG
-    if not check(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError("Use an owned private directory (0700) and configuration (0600)")
+           "catalog", "network", "performance", "delivery", "billing"}
 
 
 class Registry:
