@@ -44,7 +44,7 @@ test("dashboard keeps source grants, layouts and private panels separate", async
     children.push(child);
     return child;
   }
-  let browser, frames = 0, searches = 0, reject = false;
+  let browser, frames = 0, searches = 0, lists = 0, reject = false, idle = true;
   const server = createServer(async (req,res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -55,11 +55,17 @@ test("dashboard keeps source grants, layouts and private panels separate", async
         usage:{prompt_tokens:12,completion_tokens:2,total_tokens:14}}));
     } else if (req.url === "/api" && json.op === "frame") {
       frames++;
+      if (idle) return res.end(JSON.stringify({png:null}));
       if (reject) res.writeHead(403);
       res.end(JSON.stringify({tab:"Example tab",png:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}));
     } else if (req.url === "/v1/default/banks/team/memories/recall") {
       searches++;
       res.end(JSON.stringify({results:[{text:"Private memory",type:"fact",document_id:"notes"}]}));
+    } else if (req.url === "/v1/default/banks/team/memories/list?limit=10&state=valid") {
+      lists++;
+      res.end(JSON.stringify({items:[{text:"Team update", fact_type:"world", document_id:"team-notes"}]}));
+    } else if (req.url === "/v1/default/banks/team/stats") {
+      res.end(JSON.stringify({bank_id:"team",total_documents:2,pending_operations:1,failed_operations:0}));
     } else if (req.url === "/status") {
       res.end(JSON.stringify({requests_total:42,routes:{fast:{state:"ready",last_probe:{latency_ms:31}}}}));
     } else if (req.url === "/v1/console/inventory") {
@@ -93,11 +99,26 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   const credentials = {FIXTURE:key};
   const add = (kind, cfg = {}) => sources.push({id:kind,node:"east",resource:kind,agent:"atlas",kind,...cfg});
   for (const kind of ["computer","gateway","router","forge","hindsight"])
-    add(kind, {origin,credential_env:"FIXTURE",...(kind === "hindsight" ? {bank:"team"} : {})});
+    add(kind, {origin,credential_env:"FIXTURE",...(kind === "hindsight" ? {bank:"team",browse:true,scope:"Team only"} : {})});
   const event = {title:"Session resumed",id:"same",at:Date.now(),session:"session-1"};
   write("report.json",JSON.stringify({version:1,agent:"external",observed:Date.now(),
     items:[{title:"Independent session",state:"running"}],events:[event,event]}));
   add("report",{resource:"hermes",target:"external",path:file("report.json"),view:"sessions"});
+  if (process.env.HERMES_PYTHON) {
+    const home = file("profile");
+    fs.mkdirSync(home,{mode:0o700});
+    const python = process.env.HERMES_PYTHON;
+    execFileSync(python, ["-I","-B","-c",`
+from persistence_assembly import open_persistence, profile_scope
+from persistence.conversation.sessions import NewSession
+with open_persistence(profile_scope(), eager=True) as db:
+    db.sessions.create(NewSession(session_id="hermes-001", source="cli", model="Hermes demo",
+                                  system_prompt="Private instructions"))
+`], {cwd:root,env:{...env,HERMES_HOME:home}});
+    execFileSync(python, ["-I","-B",path.resolve(__dirname,"../scripts/widgets/hermes_report.py"),
+      home,"atlas",file("hermes.json")],{cwd:root,env});
+    add("report",{id:"runtime",resource:"runtime",path:file("hermes.json"),view:"sessions"});
+  }
   if (MESSAGING_BIN && ACP_BIN) {
     const chat = "http://127.0.0.1:" + await port();
     for (const dir of ["work","state","state/build"]) fs.mkdirSync(file(dir),{mode:0o700});
@@ -131,9 +152,12 @@ test("dashboard keeps source grants, layouts and private panels separate", async
     assert.equal((await once(child,"exit"))[0],0);
     add("harness",{home:file("home"),config:file("agent.toml"),binary:HARNESS_BIN});
   }
+  write("suite.json", JSON.stringify({channels:{messaging:{repo:"soulsteads-agent-messaging"}},
+    releases:[{selector:"messaging",tag:"v0.7.0"}]}));
+  sources.push({id:"suite",node:"east",resource:"manager",kind:"manager",path:file("suite.json")});
   const policy = (id,resources) => {
     write(id+".toml",'id="'+id+'"\n'+resources.map(kind =>
-      '[[resource]]\nid="'+kind+'"\nkind="'+kind+'"\nport='+server.address().port+'\nagents=["atlas","scout"]\n').join(""));
+      '[[resource]]\nid="'+kind+'"\nkind="'+kind+'"\nport='+server.address().port+(kind === "manager" ? "\n" : '\nagents=["atlas","scout"]\n')).join(""));
   };
   policy("east",sources.map(s => s.resource));
   policy("west",["router"]);
@@ -180,6 +204,10 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   await see("Session resumed");
   assert.equal(await page.getByText(/Session resumed/).count(),1);
   await see("Current links unknown");
+  if (process.env.HERMES_PYTHON) {
+    await see("Hermes demo");
+    assert.equal(await page.getByText("Private instructions").count(),0);
+  }
   if (HARNESS_BIN) await see("7d runs");
   if (WORKBOARD_BIN) {
     await see("Test board task");
@@ -225,6 +253,9 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   await addWidget("preview");
   assert.equal(frames,0);
   await click("Start preview");
+  await see("No active browser session");
+  idle = false;
+  await click("Start preview");
   await page.locator(".widget-results img").waitFor();
   await click("Stop preview");
   const count = frames;
@@ -235,6 +266,13 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   await see("Access denied");
   await addWidget("knowledge");
   assert.equal(searches,0);
+  assert.equal(lists,0);
+  await click("Recent memories");
+  await see("Team update");
+  await see("pending operations");
+  assert.equal(lists,1);
+  await page.getByRole("region",{name:"Memory search"}).getByRole("button",{name:"Close"}).click();
+  assert.equal(await page.getByText("Team update").count(),0);
   await page.getByLabel("Memory query").fill("secret search");
   await click("Search");
   await see("Private memory");
@@ -254,11 +292,14 @@ test("dashboard keeps source grants, layouts and private panels separate", async
   await scope.selectOption("machine:east");
   await see("Unavailable");
   await see("Review export");
+  await addWidget("catalog");
+  await see("Suite pin v0.7.0");
   fs.renameSync(file("paused"),file("report.json"));
   await scope.selectOption("workspace:Lab");
   await see("Independent session");
   await scope.selectOption("agent:scout");
   await page.locator("#widget-catalog").waitFor();
+  assert.equal(await page.getByText("Suite pin v0.7.0").count(),0);
   await page.setViewportSize({width:360,height:760});
   assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
   const saved = await page.evaluate(() => JSON.stringify(localStorage));

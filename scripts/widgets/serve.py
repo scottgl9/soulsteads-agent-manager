@@ -17,7 +17,7 @@ ID = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}")
 VIEWS = {"messaging": "chat", "workboard": "tasks", "harness": "sessions",
          "gateway": "reviews", "router": "metrics", "forge": "workflows",
          "computer": "preview", "hindsight": "knowledge", "skillstore": "catalog",
-         "home": "catalog", "memory": "knowledge"}
+         "home": "catalog", "manager": "catalog", "memory": "knowledge"}
 REPORTS = {"sessions", "tasks", "reviews", "metrics", "workflows", "activity",
            "catalog", "network", "performance"}
 
@@ -36,7 +36,13 @@ class Registry:
         self.sources = {}
         for entry in config["sources"]:
             key = entry["id"]
-            if key in self.sources or not all(ID.fullmatch(entry[k]) for k in ("id", "node", "resource", "agent")):
+            fields = ("id", "node", "resource")
+            if entry["kind"] == "manager":
+                if "agent" in entry or "target" in entry:
+                    raise ValueError("Manager inventory is machine scoped")
+            else:
+                fields += ("agent",)
+            if key in self.sources or not all(ID.fullmatch(entry[k]) for k in fields):
                 raise ValueError("Check unique source IDs and exact node, resource and agent IDs")
             view = VIEWS.get(entry["kind"])
             if entry["kind"] == "report" and entry["view"] in REPORTS:
@@ -47,9 +53,14 @@ class Registry:
             if type(send) is not bool or (send and view != "chat"):
                 raise ValueError("Only Messaging permits an explicit send grant")
             methods = {"preview": ["frame"], "knowledge": ["search"]}.get(view, ["read"])
+            browse = entry.get("browse", False)
+            if type(browse) is not bool or (browse and entry["kind"] != "hindsight"):
+                raise ValueError("Only Hindsight permits an explicit browse grant")
+            if browse:
+                methods.append("recent")
             if entry["kind"] == "forge":
                 methods.append("inspect")
-            info = {k: entry[k] for k in ("id", "node", "resource", "agent", "kind")}
+            info = {k: entry[k] for k in (*fields, "kind")}
             info.update(view=view, label=entry.get("label", key), binding=secrets.token_hex(16),
                         operations=methods + (["send"] if send else []))
             if view == "knowledge":

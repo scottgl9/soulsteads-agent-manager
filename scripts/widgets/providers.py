@@ -1,5 +1,6 @@
 """Read fixed product operations. Only an explicitly enabled chat may write."""
 import base64
+import hashlib
 import http.client
 import http.cookies
 import json
@@ -54,9 +55,15 @@ class Provider:
         self.cookie = None
         self.runs = {}
         self.kind = cfg["kind"]
-        self.target = cfg.get("target", cfg["agent"])
+        self.target = cfg.get("target", cfg.get("agent"))
         if self.kind == "harness":
             require(all(Path(cfg[k]).is_absolute() for k in ("binary", "config", "home")))
+        elif self.kind == "manager":
+            require(Path(cfg["path"]).is_absolute())
+            for key in ("checkouts", "receipts"):
+                locations = cfg.get(key, {})
+                require(isinstance(locations, dict) and len(locations) <= 32)
+                require(all(Path(location).is_absolute() for location in locations.values()))
         elif self.kind == "home" or (self.kind == "report" and "path" in cfg):
             require(Path(cfg["path"]).is_absolute())
         else:
@@ -131,8 +138,25 @@ class Provider:
             require(op == "frame")
             frame = self.http("/api", {"op": "frame"})
             png = frame["png"]
+            if png is None:
+                return {"idle": True}
             require(png and len(png) < 2900000 and base64.b64decode(png, validate=True).startswith(b"\x89PNG\r\n\x1a\n"))
             return {"png": png, "tab": clean(frame.get("tab")), "manual": bool(frame.get("manual"))}
+        if self.kind == "hindsight" and op == "recent":
+            require(self.cfg.get("browse") is True)
+            bank = self.cfg["bank"]
+            base = "/v1/default/banks/" + bank
+            data = self.http(base + "/memories/list?limit=10&state=valid")
+            items = [item(row["text"], row.get("fact_type"), fields(row, "document_id", "mentioned_at"))
+                     for row in data["items"][:10] if row.get("state", "valid") == "valid"]
+            try:
+                stats = self.http(base + "/stats")
+                require(stats["bank_id"] == bank)
+                metrics = select(stats, "total_documents", "pending_operations", "failed_operations",
+                                 "pending_consolidation", "failed_consolidation", "last_consolidated_at")
+            except (KeyError, OSError, ValueError, http.client.HTTPException):
+                metrics = {"Bank status": "Unavailable"}
+            return {"items": items, "metrics": metrics}
         if self.kind in ("memory", "hindsight"):
             require(op == "search" and 0 < len(req["text"].strip()) <= 500)
             if self.kind == "memory":
@@ -148,7 +172,7 @@ class Provider:
         require(op == "read")
         return {"report": self.report, "workboard": self.tasks, "harness": self.sessions,
                 "gateway": self.reviews, "router": self.metrics, "forge": self.workflows,
-                "home": self.home, "skillstore": self.skills}[self.kind]()
+                "home": self.home, "manager": self.catalog, "skillstore": self.skills}[self.kind]()
 
     def chat(self, op, req):
         if not self.cookie:
@@ -239,10 +263,23 @@ class Provider:
     def reviews(self):
         data = self.http("/v1/console/inventory")
         now = int(time.time() * 1000)
-        return {"reviews": [item(r["route"], "Pending", fields(r, "agent", "method", "id"),
-                                 expires=now + r["expires_in_seconds"] * 1000)
-                for r in data["approvals"] if r["agent"] == self.target and not r["stale_policy"]
-                and not r["approved"] and r["expires_in_seconds"] > 0]}
+        reviews = []
+        for row in data["approvals"]:
+            if (row["agent"] != self.target or row["stale_policy"] or row["approved"]
+                    or row["expires_in_seconds"] <= 0):
+                continue
+            detail = fields(row, "agent", "method", "id")
+            if "approvals_required" in row:
+                detail += f" · {row['approvals_recorded']} of {row['approvals_required']} approvals"
+            reviews.append(item(row["route"], "Pending", detail,
+                                expires=now + row["expires_in_seconds"] * 1000))
+        # Gateway deliberately omits grants and approvals for view-only roles.
+        # A missing grant list therefore cannot prove that no requests exist.
+        grants = [item("Workload access", "Suspended" if k.get("suspended") else "Expires",
+                       " · ".join([self.target, ", ".join(k["routes"])]),
+                       expires=now + k["expires_in_seconds"] * 1000)
+                  for k in data.get("keys", []) if k["agent"] == self.target and k["expires_in_seconds"] > 0]
+        return {"reviews": reviews, "items": grants}
 
     def metrics(self):
         data = self.http("/status")
@@ -256,7 +293,7 @@ class Provider:
                 detail.append(f"probe {ms} ms")
             recent = route.get("recent_request") or {}
             request = recent.get("request_id")
-            if request and request not in seen:
+            if recent and (not request or request not in seen):
                 seen.add(request)
                 usage = recent.get("usage") or {}
                 detail.extend("latest " + k + " " + str(v) for k, v in {
@@ -331,6 +368,66 @@ class Provider:
         return {"items": [item(name, "present" if (root / name).is_file() else "missing")
                           for name in ("AGENTS.md", "SOUL.md", "MEMORY.md", "soulsteads.json")],
                 "metrics": select(data, "name", "runtime", "schema_version")}
+
+    @staticmethod
+    def platform(root):
+        # The path is operator-selected. Names inside a component manifest must
+        # stay within this bundle. A matching snapshot is not a runtime test.
+        folder = Path(root) / "vendor/soulsteads-platform"
+        manifest = read_json(folder / "components.json")
+        components = manifest["components"]
+        require(manifest["schema_version"] == 1 and 0 < len(components) <= 100)
+        require(manifest["repository"] == "https://github.com/soulsteads/soulsteads-platform")
+        require(re.fullmatch(r"[a-f0-9]{40}", manifest["source_commit"]))
+        for component in components.values():
+            name = component["file"]
+            require(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]*", name))
+            path = folder / name
+            require(not path.is_symlink() and path.is_file())
+            with path.open("rb") as f:
+                raw = f.read(LIMIT + 1)
+            if (len(raw) > LIMIT or len(raw) != component["bytes"] or
+                    hashlib.sha256(raw).hexdigest() != component["sha256"]):
+                return "Platform files differ"
+        return f"Platform {manifest['source_commit'][:10]} · {len(components)} files match"
+
+    @staticmethod
+    def installed(path, repo):
+        receipt = read_json(path)
+        tag = receipt["release"]
+        require(re.fullmatch(r"v[0-9]+[.][0-9]+[.][0-9]+", tag))
+        require(receipt["installed"] is True and receipt["archive_verified"] is True)
+        directory = Path(receipt["install_directory"])
+        require(directory == Path(path).parent and directory.name == f"{repo}-{tag}")
+        return tag
+
+    def catalog(self):
+        snapshot = read_json(self.cfg["path"])
+        releases = {r["selector"]: r["tag"] for r in snapshot["releases"]}
+        channels = snapshot["channels"]
+        require(0 < len(channels) <= 64)
+        rows = []
+        for selector, channel in channels.items():
+            repo = channel["repo"]
+            tag = releases.get(selector)
+            details = ["Suite pin " + tag if tag else "No suite pin"]
+            receipt = self.cfg.get("receipts", {}).get(selector)
+            checkout = self.cfg.get("checkouts", {}).get(selector)
+            state = "Installation unknown"
+            if receipt:
+                try:
+                    installed = self.installed(receipt, repo)
+                    details.append("Receipt " + installed)
+                    state = ("Matches pin" if installed == tag else "Different pin") if tag else "Receipt recorded"
+                except (OSError, ValueError, KeyError, TypeError, Denied):
+                    state = "Receipt unavailable"
+            if checkout:
+                try:
+                    details.append(self.platform(checkout))
+                except (OSError, ValueError, KeyError, TypeError, Denied):
+                    details.append("Platform check unavailable")
+            rows.append(item(selector, state, " · ".join(details)))
+        return {"items": rows}
 
     def report(self):
         # Independent publishers can expose a projection without a Manager SDK.

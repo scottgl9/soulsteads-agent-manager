@@ -29,6 +29,10 @@ pub(super) enum Query {
         source: String,
         binding: String,
     },
+    Recent {
+        source: String,
+        binding: String,
+    },
     Search {
         source: String,
         binding: String,

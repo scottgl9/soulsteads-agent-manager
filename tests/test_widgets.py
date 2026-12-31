@@ -1,4 +1,5 @@
 """Offline checks for the optional Unix widget adapter."""
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -9,6 +10,7 @@ from unittest.mock import Mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/widgets"))
 from serve import Denied, Registry, private
+from hermes_report import publish
 
 BASE = dict(id="source", agent="atlas", resource="work", node="east",
             origin="https://private.example", credential_env="PRIVATE_TOKEN")
@@ -129,6 +131,70 @@ class WidgetTest(unittest.TestCase):
         self.assertNotIn("sensitive", str(result))
         self.assertEqual(result["items"][0]["state"], "Failed")
         self.assertEqual([c.args[1]["method"] for c in p.http.call_args_list], ["runs", "schedules", "inspect"])
+
+    def test_hermes_publication_is_private_and_cannot_replace_unrelated_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "session.json"
+            data = {"publisher": "hermes", "agent": "atlas"}
+            publish(output, data)
+            publish(output, dict(data, observed=123))
+            self.assertEqual(json.loads(output.read_text())["observed"], 123)
+            with self.assertRaises(ValueError):
+                publish(output, dict(data, agent="another-profile"))
+            output.write_text('{"ordinary":true}')
+            with self.assertRaises(ValueError):
+                publish(output, data)
+            self.assertEqual(output.read_text(), '{"ordinary":true}')
+
+    def test_memory_browsing_needs_its_own_grant(self):
+        query = registry("hindsight", bank="team")
+        source = query.handle({"op": "manifest"})["sources"][0]
+        self.assertEqual(source["operations"], ["search"])
+        with self.assertRaises(Denied):
+            query.handle({"op": "recent", "source": source["id"], "binding": source["binding"]})
+        with self.assertRaises(ValueError):
+            registry("memory", browse=True)
+        p = fixture("hindsight", bank="team", browse=True)
+        p.http = Mock(side_effect=[{"items": [{"text": "archived", "state": "invalidated"},
+                                             {"text": "ok", "document_id": "doc"}]},
+                                    {"bank_id": "team", "total_documents": 1, "pending_operations": 0}])
+        result = p.request("recent", {})
+        self.assertEqual(result["metrics"]["pending_operations"], 0)
+        self.assertNotIn("archived", str(result))
+        self.assertIn("doc", str(result))
+
+    def test_local_catalog_separates_pins_receipts_and_bundle_health(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            path = root / "channels.json"
+            path.write_text(json.dumps({"channels": {"gateway": {"repo": "soulsteads-agent-gateway"}},
+                                         "releases": [{"selector": "gateway", "tag": "v0.3.1"}]}))
+            directory = root / "soulsteads-agent-gateway-v0.2.0"
+            directory.mkdir()
+            receipt = directory / "install-receipt.json"
+            receipt.write_text(json.dumps(dict(release="v0.2.0", install_directory=str(directory),
+                                               archive_verified=True, installed=True)))
+            platform = root / "vendor/soulsteads-platform"
+            platform.mkdir(parents=True)
+            component = platform / "check.py"
+            component.write_bytes(b"abc")
+            manifest = dict(schema_version=1, source_commit="a"*40,
+                            repository="https://github.com/soulsteads/soulsteads-platform",
+                            components={"check": dict(file="check.py", bytes=3,
+                                                      sha256=hashlib.sha256(b"abc").hexdigest())})
+            (platform / "components.json").write_text(json.dumps(manifest))
+            config = dict(id="suite", node="node", resource="manager", kind="manager",
+                          path=str(path), receipts={"gateway": str(receipt)}, checkouts={"gateway": tmp})
+            p = Registry({"version": 1, "sources": [config]}).sources["suite"][1]
+            first = p.catalog()["items"][0]
+            self.assertEqual(first["state"], "Different pin")
+            self.assertIn("files match", first["detail"])
+            component.write_bytes(b"def")
+            self.assertIn("files differ", p.catalog()["items"][0]["detail"])
+            receipt.write_text("{}")
+            self.assertEqual(p.catalog()["items"][0]["state"], "Receipt unavailable")
+            with self.assertRaises(ValueError):
+                Registry({"version": 1, "sources": [dict(config, agent="other")]})
 
     def test_home_scope_and_skill_inventory(self):
         with tempfile.TemporaryDirectory() as tmp:
