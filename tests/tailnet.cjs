@@ -112,8 +112,14 @@ async function main() {
     status.AuthURL = "";
     status.BackendState = "Running";
     device.HostName = prefs.Hostname;
+    device.DNSName = "original.test.";
+    await panel.getByText("Device hostname · manager-test",{exact:true}).waitFor();
+    await panel.getByText("original.test",{exact:true}).waitFor();
+    await panel.getByText(/Headscale assigned a different DNS name/).waitFor();
     device.DNSName = "manager-test.test.";
+    await panel.getByRole("button",{name:"Refresh",exact:true}).click();
     await panel.getByText("manager-test.test",{exact:true}).waitFor();
+    assert.equal(await panel.getByText(/assigned a different DNS name/).count(),0);
     await button("Use for SSH").click();
     const enrollment = page.locator("#machine-enrollment");
     assert.equal(await enrollment.locator("[name=host]").inputValue(),peer.TailscaleIPs[0]);

@@ -39,7 +39,7 @@ window.ManagerTailnet = (() => {
     controls.append(refresh, button("Close", close));
     modal.append(element("h2", "Tailnet"), controls, notice, panel);
     document.body.append(modal);
-    let timer, busy = false, attempts = 0;
+    let timer, busy = false, attempts = 0, refreshingName = false;
     modal.onclose = () => {
       clearTimeout(timer);
       window.removeEventListener("pagehide", close);
@@ -50,7 +50,10 @@ window.ManagerTailnet = (() => {
     async function request(action, automatic = false) {
       if (busy || !modal.open || session !== getSession()) return;
       clearTimeout(timer);
-      if (!automatic) attempts = 0;
+      if (!automatic) {
+        attempts = 0;
+        refreshingName = action?.op === "rename";
+      }
       busy = true;
       refresh.disabled = true;
       try {
@@ -75,7 +78,8 @@ window.ManagerTailnet = (() => {
         if (!automatic || !panel.querySelector("details[open] :focus")) render(data);
         const waiting = ["NeedsMachineAuth", "Starting"].includes(data.state) ||
           (data.state === "NeedsLogin" && (action?.op === "join" || automatic || data.authorization)) ||
-          (data.state === "Running" && ["pending", "configured"].includes(data.binding) && !data.listeners.length);
+          (data.state === "Running" && (refreshingName ||
+            (["pending", "configured"].includes(data.binding) && !data.listeners.length)));
         if (waiting && ++attempts <= (data.state === "Running" ? 3 : 60)) {
           timer = setTimeout(() => request(null, true), 2500);
         }
@@ -91,9 +95,15 @@ window.ManagerTailnet = (() => {
     function render(data) {
       const device = data.device;
       panel.replaceChildren(element("p", data.control));
-      if (device?.name || device?.dns) {
-        panel.append(element("strong", device.dns || device.name), element("p", device.addresses.join(" · ")));
+      if (device?.name) panel.append(element("p", "Device hostname · " + device.name));
+      if (device?.dns) {
+        panel.append(element("strong", device.dns));
+        if (data.state === "Running" && device.name && device.dns.split(".")[0] !== device.name.toLowerCase()) {
+          panel.append(element("p", data.provider + " assigned a different DNS name. Use the address above. " +
+            "Refresh after a rename. If it stays different, ask your network administrator to check the node name."));
+        }
       }
+      if (device?.addresses.length) panel.append(element("p", device.addresses.join(" · ")));
       const row = element("div", "", "row");
       const connected = data.state === "Running";
       const joining = ["NeedsLogin", "NoState"].includes(data.state);
@@ -113,7 +123,7 @@ window.ManagerTailnet = (() => {
           const name = element("input");
           name.name = "hostname";
           name.maxLength = 63;
-          name.value = data.hostname || (connected ? device?.name : "") || "auto";
+          name.value = (connected ? device?.name : "") || data.hostname || "auto";
           const edit = element("details");
           edit.open = joining && !data.authorization;
           edit.append(element("summary", joining ? "Join a network" : "Change hostname"),

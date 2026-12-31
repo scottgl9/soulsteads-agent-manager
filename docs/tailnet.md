@@ -40,6 +40,14 @@ but cannot host this listener.
 
 Manager checks for conflicts among visible peers. The control server decides
 the final DNS name and may keep an administrator-assigned name or add a suffix.
+When a device rejoins, Headscale can retain its previous DNS name. Manager shows
+the client hostname and the current DNS name separately. Use the assigned name
+until the change appears. If it persists, a Headscale administrator can check
+the node ID and IP with `headscale nodes list` on the control server, then run
+`headscale nodes rename manager-office --identifier ID` with the intended
+name and numeric ID. Refresh Manager to confirm the new record. Manager needs
+no Headscale administrator credential.
+
 Enable MagicDNS and accept the network's DNS settings on connecting devices
 to use that name. The hostname belongs to the Tailscale node. Multiple Manager
 processes on a single node share that name and need distinct ports.
