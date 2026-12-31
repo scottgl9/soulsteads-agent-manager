@@ -1590,3 +1590,48 @@ test("agent chat links use current exact bindings and explicit Workspace IDs", {
     assert.equal(await content.getByRole("link", { name: /^Open (chat|Workspace) for atlas / }).count(), 0);
   }, { messagingBin, chatShortcut: true });
 });
+
+test("linked app widgets use reported targets and load a frame only on request", { timeout: 35000 }, async () => {
+  await withFleet(async ({ page, click, card, messagingUrl, noOverflow, loseWestPolicy }) => {
+    const bindings = [
+      { node: "west", resource: "work", name: "My board", url: "https://board.example/", embed: false },
+      { node: "east", resource: "model-router", name: "Metrics", url: messagingUrl, embed: true },
+      { node: "west", resource: "model-router", name: "Wrong machine", url: messagingUrl, embed: false },
+    ];
+    let requests = 0;
+    page.on("request", request => {
+      if ([messagingUrl, "https://board.example/"].includes(request.url())) requests++;
+    });
+    await page.route("**/api/apps", route => route.fulfill({ json: bindings }));
+    const refresh = async () => {
+      await click("Refresh");
+      await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
+    };
+    await refresh();
+    await click("Agents");
+    await card("atlas").getByRole("button", { name: "Apps (2)" }).click();
+    const widgets = page.getByRole("region", { name: "Linked applications" });
+    assert.equal(await widgets.getByRole("article").count(), 2);
+    assert.equal(await widgets.getByText("Wrong machine").count(), 0);
+    const board = widgets.getByRole("link", { name: "Open My board ↗" });
+    assert.equal(await board.getAttribute("href"), "https://board.example/");
+    assert.equal(await board.getAttribute("rel"), "noopener noreferrer");
+    await widgets.getByText("TCP open").first().waitFor();
+    assert.equal(requests, 0);
+    await noOverflow();
+    await widgets.getByRole("button", { name: "View in Manager · Metrics" }).click();
+    const frame = page.locator("#frame iframe");
+    await page.frameLocator("#frame iframe").getByText("Synthetic native application").waitFor();
+    assert.equal(requests, 1);
+    assert.equal(await frame.getAttribute("referrerpolicy"), "no-referrer");
+    assert.equal(await frame.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms allow-downloads");
+    assert.equal(await page.locator("#external").getAttribute("href"), messagingUrl);
+    await click("Close app");
+    await frame.waitFor({ state: "detached" });
+    loseWestPolicy();
+    await refresh();
+    assert.equal(await widgets.getByRole("article").count(), 1);
+    assert.equal(await board.count(), 0);
+    assert.equal(requests, 1);
+  });
+});

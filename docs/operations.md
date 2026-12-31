@@ -339,6 +339,44 @@ To load the updated machine registrations, wait for pending work to finish befor
 
 `[[app]]` entries bind **browser-reachable** URLs to machine and resource IDs. They also appear independently in Applications, even when the node helper is unavailable. Use a canonical HTTPS URL (or HTTP on loopback), no credentials, query parameters or fragments. An app opens in a new tab by default. Opt in to inline access with `embed = true` only if the app permits framing and has a separate origin. This does not proxy traffic or share Manager credentials. Sign out of native applications separately. Closing a frame may discard unsent drafts.
 
+#### Add an application widget to an agent
+
+In **Settings → Connect an application**, select the machine and resource
+by entering their exact IDs. Supply a name and the URL you use to open
+the application in your browser. Keep **New tab** selected for Messaging,
+Workboard, Forge, Gateway, Skillstore, Model Router and Agent Computer.
+Their current web interfaces block framing.
+
+For example, to link a shared board to `atlas`, include `atlas` in
+`agents` on the board's resource in the node policy. Bind the application's
+browser address in Manager. Replace these example values with your own.
+
+```toml
+[[app]]
+node = "studio"
+resource = "shared-board"
+name = "Project board"
+url = "https://board.example.org/"
+embed = false
+```
+
+Reload Manager after saving. Open **Agents → Inspect agent → Linked
+applications**. Each widget shows the target machine, resource, origin and
+available observations such as the service state or TCP check. Refresh
+collects inventory without loading the web pages. These checks cannot
+confirm application sign-in or readiness. A missing or offline machine
+loses its shortcuts. Use **Applications** to review registrations separately.
+
+For a trusted app on a separate origin that explicitly allows Manager to
+frame it, choose **Manager frame and new tab** or use `--embed` with
+`settings-add-application`. In the fleet file this sets `embed = true`.
+Choose **View in Manager** to load the sandboxed frame. Check the displayed
+origin before signing in. If the page blocks embedding or the browser
+restricts its cookies, choose **Open in new tab**. Leave the app's security
+headers in place. Close the viewer to unload it.
+
+#### Register Messaging
+
 **Agent Messaging: Private Workspace (recommended for v0.7.0 and v0.8.0).** Configure and verify the Workspace in Messaging first, using the [v0.7.0 stable guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.7.0/docs/PRIVATE-WORKSPACE.md) or the [v0.8.0 prerelease guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.8.0/docs/PRIVATE-WORKSPACE.md) for the version you installed. Register its actual browser-reachable Workspace URL, not a health endpoint, in `[[app]]` with `embed = false`. Open the registered application in a new tab and sign in inside Messaging. Manager is not a proxy or identity provider for Workspace. Keep independent Workspace installations on different origins, and follow the corresponding guide for private remote access and sign-in.
 
 #### Open an agent's current chat from Agents

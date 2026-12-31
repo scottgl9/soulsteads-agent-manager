@@ -779,6 +779,7 @@
     $("appName").textContent =
       app.name + " · " + hostLabel(app.node) + " / " + app.resource;
     $("external").href = app.url;
+    $("appOrigin").textContent = new URL(app.url).origin;
     const frame = el("iframe");
     frame.title = app.name;
     frame.referrerPolicy = "no-referrer";
@@ -1138,7 +1139,11 @@
   $("cancel").onclick = cancelConfirmation;
   $("confirm").oncancel = cancelConfirmation;
   $("close").onclick = () => $("workspace").close();
-  $("workspace").onclose = () => $("frame").replaceChildren();
+  $("workspace").onclose = () => {
+    $("frame").replaceChildren();
+    $("external").removeAttribute("href");
+    $("appOrigin").textContent = "";
+  };
   function isProfile(r) {
     return ["home", "hermes", "openclaw"].includes(r.kind) ||
       (["harness", "runtime"].includes(r.kind) && r.presence !== "unconfigured");
@@ -2362,26 +2367,59 @@
     else if (bindings.length)
       out.append(el("h2", "Registered applications"), box("row", ...bindings.map(launch)));
   }
-  function chatLinks(id, rows) {
+  function agentApps(id, rows) {
     if (!available.apps || loading.has("apps") || loading.has("fleet")) return [];
-    const targets = new Set(rows.filter(({ m, r }) =>
-      m.online && r.kind === "messaging" && r.agents.includes(id)
-    ).map(({ m, r }) => `${m.id}/${r.id}`));
-    const matches = apps.filter(app => targets.has(bindingKey(app)) &&
-      !absentBindings.has(bindingKey(app)) && !app.vault_login && !app.embed &&
-      new URL(app.url).pathname === "/");
-    return matches.map(app => {
-      const link = externalApplicationLink(app);
-      // A fleet grouping alone does not identify a chat inside Workspace.
-      const agent = app.chat_agents && Object.hasOwn(app.chat_agents, id) ? app.chat_agents[id] : null;
-      if (agent) link.hash = "agent-" + agent;
-      const action = agent ? "Open chat" : "Open Workspace";
-      const target = `${app.name} · ${app.node} / ${app.resource}`;
-      link.textContent = matches.length === 1 ? `${action} ↗` : `${action} · ${target} ↗`;
-      link.title = agent ? `${target} · ${agent}` : `${target} · Choose an agent in Messaging`;
-      link.setAttribute("aria-label", `${action} for ${id} · ${link.title}`);
-      return link;
+    const targets = new Map(rows.filter(({ m, r }) => m.online && agentIds(r).includes(id))
+      .map(({ m, r }) => [m.id + "/" + r.id, r]));
+    return apps.flatMap(app => {
+      const key = bindingKey(app);
+      const r = targets.get(key);
+      if (!r || absentBindings.has(key)) return [];
+      const chat = r.kind === "messaging" && r.agents.includes(id) && !app.vault_login &&
+        !app.embed && new URL(app.url).pathname === "/";
+      if (!chat && app.chat_agents && Object.keys(app.chat_agents).length) return [];
+      return [{ app, r, chat }];
     });
+  }
+  function chatLink(id, app, distinguish) {
+    const link = externalApplicationLink(app);
+    // A fleet grouping alone does not identify a chat inside Workspace.
+    const agent = app.chat_agents && Object.hasOwn(app.chat_agents, id) ? app.chat_agents[id] : null;
+    if (agent) link.hash = "agent-" + agent;
+    const action = agent ? "Open chat" : "Open Workspace";
+    const target = `${app.name} · ${app.node} / ${app.resource}`;
+    link.textContent = distinguish ? `${action} · ${target} ↗` : `${action} ↗`;
+    link.title = agent ? `${target} · ${agent}` : `${target} · Choose an agent in Messaging`;
+    link.setAttribute("aria-label", `${action} for ${id} · ${link.title}`);
+    return link;
+  }
+  function agentWidgets(out, id, rows) {
+    const bindings = agentApps(id, rows);
+    if (!bindings.length) return;
+    const section = el("section", null, "agent-apps");
+    const heading = el("h2", "Linked applications");
+    heading.id = "agent-apps-title";
+    section.setAttribute("aria-labelledby", heading.id);
+    const tiles = box("app-tiles");
+    for (const { app, r, chat } of bindings) {
+      const tile = el("article", null, "app-tile");
+      const link = chat ? chatLink(id, app, false) : externalApplicationLink(app);
+      const controls = box("row");
+      if (app.embed) {
+        const view = btn("View in Manager", () => openApp(app), "primary");
+        view.setAttribute("aria-label", "View in Manager · " + app.name);
+        controls.append(view);
+        link.textContent = "New tab ↗";
+        link.setAttribute("aria-label", "Open " + app.name + " in a new tab");
+      }
+      controls.append(link);
+      tile.append(el("small", names[r.kind] + " · " + app.node + " / " + app.resource),
+        el("h3", app.name), el("small", new URL(app.url).origin),
+        box("row", ...observations(r)), controls);
+      tiles.append(tile);
+    }
+    section.append(heading, text("These observations come from the machine. Each application manages its own sign-in."), tiles);
+    out.append(section);
   }
   function renderAgent(out, grid, id) {
     const title = el("h2", `Agent: ${id}`);
@@ -2404,8 +2442,7 @@
         `${offline.map(machineLabel).join(", ")}. Matching resources unknown.`,
       )));
     const rows = fleet.flatMap((m) => m.resources.filter((r) => agentIds(r).includes(id)).map((r) => ({ m, r, agentId: id })));
-    const links = chatLinks(id, rows);
-    if (links.length) out.append(box("row controls", ...links));
+    agentWidgets(out, id, rows);
     paginate(rows, (page) => {
       const byMachine = new Map();
       for (const row of page) {
@@ -3474,6 +3511,12 @@
       paginate(sorted(index.keys()), (page) => grid(page.map((id) => {
         const items = index.get(id);
         const hostCount = new Set(items.map(({ m }) => m.id)).size;
+        const bindings = agentApps(id, items);
+        const chats = bindings.filter(item => item.chat);
+        const others = bindings.filter(item => !item.chat);
+        const shortcuts = chats.map(({ app }) => chatLink(id, app, chats.length > 1));
+        if (others.length === 1) shortcuts.push(launch(others[0].app));
+        else if (others.length) shortcuts.push(btn(`Apps (${others.length})`, () => inspectAgent(id)));
         const inspect = btn("Inspect agent", () => inspectAgent(id), "inspect");
         inspect.setAttribute("aria-label", `Inspect agent ${id}`);
         inspect.dataset.agentId = id;
@@ -3481,7 +3524,7 @@
           box("item-identity", el("h3", id)),
           box("row item-kind", ...sorted(new Set(items.map(({ r }) => names[r.kind]))).map((name) => badge(name))),
           box("item-observations", el("small", `${number.format(items.length)} matching ${items.length === 1 ? "resource" : "resources"} across ${number.format(hostCount)} reporting ${hostCount === 1 ? "machine" : "machines"}`)),
-          box("row controls", ...chatLinks(id, items), inspect),
+          box("row controls", ...shortcuts, inspect),
         );
       })), "No matching agents reported.");
     } else if (tab === "Services") {
