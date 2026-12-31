@@ -296,10 +296,10 @@ jobs:
           umask 077
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
           export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
-          # Immutable Messaging #407 candidate. This job qualifies Mini chat and delivery summaries;
+          # Immutable merged Messaging #407 revision. This job qualifies Mini chat and delivery summaries;
           # direct-link, native Matrix/WhatsApp and release tests are separate.
-          revision=f6dbfbf4cf6ff1b8100aafbe37ce552499148d0d
-          expected_tree=3d89c7ca6633a1d07607aec7f350e62579b8e5bb
+          revision=3d23668465f4c0b6982511bdcddada96dd9534fe
+          expected_tree=83f9151454f4b6e568a47848f47d6592426b64da
           source="$RUNNER_TEMP/manager-messaging-fixture"
           git init -q "$source"
           git -C "$source" remote add origin https://github.com/soulsteads/soulsteads-agent-messaging
