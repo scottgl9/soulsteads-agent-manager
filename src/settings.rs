@@ -246,6 +246,10 @@ pub(crate) struct ApplicationInput {
     /// Browser-reachable HTTP(S) URL without credentials, query or fragment.
     #[arg(long)]
     pub url: String,
+    /// Offer the in-Manager viewer for a trusted app that permits framing.
+    #[arg(long, conflicts_with = "chat_agent")]
+    #[serde(default)]
+    pub embed: bool,
     /// Logical agent ID linked to this Messaging resource.
     #[arg(long, requires = "workspace_agent")]
     pub chat_agent: Option<String>,
@@ -375,11 +379,12 @@ pub(crate) fn add_application(
         "this application binding already exists"
     );
     let mut addition = format!(
-        "[[app]]\nnode = {}\nresource = {}\nname = {}\nurl = {}\nembed = false\n",
+        "[[app]]\nnode = {}\nresource = {}\nname = {}\nurl = {}\nembed = {}\n",
         quote(&input.node),
         quote(&input.resource),
         quote(&input.name),
-        quote(&input.url)
+        quote(&input.url),
+        input.embed
     );
     match (&input.chat_agent, &input.workspace_agent) {
         (Some(id), Some(agent)) => {
@@ -489,6 +494,7 @@ mod tests {
             resource: "new-chat".into(),
             name: "New workspace".into(),
             url: "http://127.0.0.1:8789/".into(),
+            embed: false,
             chat_agent: None,
             workspace_agent: None,
         };

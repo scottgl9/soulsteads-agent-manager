@@ -172,8 +172,8 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/manager-first-run.XXXXXXXX")
           trap 'rm -rf -- "$fixture"' EXIT
           cd "$fixture"
-          node --test --test-reporter=tap --test-name-pattern '^(first-run Agents offers setup without mislabeling filtered or unavailable inventory|agent chat links use current exact bindings and explicit Workspace IDs)$' "$checkout/tests/agents.cjs" | tee agents.log
-          grep -Fx '# pass 2' agents.log
+          node --test --test-reporter=tap --test-name-pattern '^(first-run Agents offers setup without mislabeling filtered or unavailable inventory|agent chat links use current exact bindings and explicit Workspace IDs|linked app widgets use reported targets and load a frame only on request)$' "$checkout/tests/agents.cjs" | tee agents.log
+          grep -Fx '# pass 3' agents.log
           node --test --test-reporter=tap --test-name-pattern '^(Manager registration produces a TCP-only policy the real node accepts|add to an installed machine without repeating its node or machine identity|shared MCP plans round-trip through the node without carrying hidden fields|Messaging setup maps one logical ID to an explicit Workspace chat)$' "$checkout/tests/setup.cjs" | tee setup.log
           grep -Fx '# pass 4' setup.log
       - name: Verify read-only container discovery refresh in Chromium
