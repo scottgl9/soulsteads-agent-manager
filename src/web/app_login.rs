@@ -6,7 +6,7 @@ use axum::{
 use serde_json::{Value, json};
 
 pub(super) fn csp(fleet: &Fleet, direct_console: bool) -> anyhow::Result<axum::http::HeaderValue> {
-    let mut policy = "default-src 'self'; frame-src https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'".to_owned();
+    let mut policy = "default-src 'self'; img-src 'self' data:; frame-src https: http://127.0.0.1:* http://localhost:*; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'self'".to_owned();
     if cfg!(feature = "vault") && direct_console {
         let ports: std::collections::BTreeSet<_> = fleet
             .app

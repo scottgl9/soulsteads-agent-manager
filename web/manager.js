@@ -47,7 +47,7 @@
     openclaw: "OpenClaw",
   };
   const navSections = {
-    "Start": ["Overview", "Settings", "Product settings", "Setup"],
+    "Start": ["Overview", "Dashboard", "Settings", "Product settings", "Setup"],
     "Inventory": ["Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
     "Operations": ["Activity", "Vault"],
@@ -419,6 +419,7 @@
     $(id)?.focus();
   }
   function logout(message = "") {
+    dashboard.clear();
     $("signout-problem").hidden = true;
     productSettingsCleanup?.(); productSettingsCleanup = null;
     softwareAuditPanel = null;
@@ -3097,11 +3098,21 @@
     if (cards.length) out.append(list);
     else out.append(text("No matching Soulsteads products. Clear the search or product filter."));
   }
+  const dashboard = window.ManagerDashboard({api: async (path, body) => {
+    const current = session;
+    try { return await api(path, body); }
+    catch (error) {
+      if (current === session && error.message === "401") logout("Your session ended. Sign in again.");
+      throw error;
+    }
+  }, el, box, btn, badge, text, names, agentIds, observations,
+    agentApps, chatLink, launch, bindingKey, inspectAgent, navigate, softwareCatalog});
   function render(preserveReading = false) {
     if ($("shell").hidden) return;
     for (const b of document.querySelectorAll("nav button"))
       b.setAttribute("aria-current", b.textContent === tab ? "page" : "false");
     if (!backupScope && requestedBackup) openBackup(requestedBackup, null, false);
+    if (tab !== "Dashboard" || backupScope) dashboard.leave();
     if (backupScope) {
       showBackupShell();
       return;
@@ -3136,7 +3147,7 @@
       const open = out.querySelector("details:has([data-policy-field])");
       if (open) oldDraft.open = open.open;
     }
-    if (tab !== "Activity" || !available.history) {
+    if (tab !== "Dashboard" && (tab !== "Activity" || !available.history)) {
       delete out.dataset.view;
       out.replaceChildren();
     }
@@ -3154,7 +3165,7 @@
     $("finding").hidden = tab !== "Overview";
     $("outcome").hidden = tab !== "Activity";
     $("group").disabled = !available.fleet;
-    $("filters").hidden = ["Setup", "Vault", "Settings", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
+    $("filters").hidden = ["Dashboard", "Setup", "Vault", "Settings", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
     $("tools").hidden = ["Setup", "Storage", "Vault", "Settings", "Product settings"].includes(tab);
     $("time").hidden = ["Vault", "Containers"].includes(tab);
     $("notice").hidden = ["Storage", "Vault", "Containers"].includes(tab);
@@ -3185,6 +3196,11 @@
         $("view-vault").hidden = false;
         vault?.show();
       }
+      return;
+    }
+    if (tab === "Dashboard") {
+      $("scope").textContent = "Widgets";
+      dashboard.show(out, {fleet, apps, receipts, readAt, available, loading});
       return;
     }
     if (tab === "Software") {
@@ -3602,6 +3618,7 @@
     }
   }
   const navIcons = {
+    Dashboard: "M3 3h11v8H3zM17 3h4v8h-4zM3 14h5v7H3zM11 14h10v7H11z",
     Overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     Agents: "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M20 21v-2a4 4 0 0 0-2-3.5M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM17 4a3 3 0 0 1 0 6",
     Machines: "M3 4h18v7H3zM3 13h18v7H3zM6 7.5h1M6 16.5h1M11 7.5h6M11 16.5h6",

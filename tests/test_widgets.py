@@ -1,0 +1,148 @@
+"""Offline checks for the optional Unix widget adapter."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+import unittest
+from unittest.mock import Mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts/widgets"))
+from serve import Denied, Registry, private
+
+BASE = dict(id="source", agent="atlas", resource="work", node="east",
+            origin="https://private.example", credential_env="PRIVATE_TOKEN")
+
+
+def registry(kind, **cfg):
+    return Registry({"version": 1, "sources": [{**BASE, "kind": kind, **cfg}]})
+
+
+def fixture(kind, **cfg):
+    return registry(kind, **cfg).sources["source"][1]
+
+
+class WidgetTest(unittest.TestCase):
+    def test_restrict_endpoints_and_files(self):
+        for origin in ("http://remote.example", "https://user@example", "https://example/#key",
+                       "https://example/path", "file:///etc", "https://example/?token=test"):
+            with self.assertRaises(Denied):
+                registry("gateway", origin=origin)
+        with self.assertRaises(ValueError):
+            registry("computer", send=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config"
+            path.touch(mode=0o600)
+            private(path)
+            link = Path(tmp) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                private(link)
+            path.chmod(0o644)
+            with self.assertRaises(ValueError):
+                private(path)
+
+    def test_manifest_excludes_credentials_and_denies_old_or_missing_grants(self):
+        before = registry("messaging", target="builder")
+        manifest = before.handle({"op": "manifest"})
+        self.assertNotIn("PRIVATE_TOKEN", json.dumps(manifest))
+        self.assertNotIn(BASE["origin"], json.dumps(manifest))
+        source = manifest["sources"][0]
+        self.assertEqual(source["operations"], ["read"])
+        query = dict(op="send", source="source", binding=source["binding"])
+        with self.assertRaises(Denied):
+            before.handle(query)
+        with self.assertRaises(Denied):
+            registry("messaging", target="other", send=True).handle(query)
+        with self.assertRaises(Denied):
+            registry("computer").handle({**query, "op": "control"})
+
+    def test_send_conflict_and_ambiguous_write_never_replay(self):
+        p = fixture("messaging", target="builder", send=True)
+        p.cookie = "fixture"
+        state = {"agent": "builder", "revision": 2, "id": "first"}
+        p.http = Mock(return_value=state)
+        req = {"text": "hello", "revision": 2, "conversation": "other"}
+        with self.assertRaises(ValueError):
+            p.request("send", req)
+        p.http.assert_called_once_with("/api/agents/builder/chat")
+        p.http = Mock(side_effect=[state, TimeoutError()])
+        with self.assertRaises(TimeoutError):
+            p.request("send", {**req, "conversation": "first"})
+        self.assertEqual(p.http.call_count, 2)
+        self.assertEqual(p.http.call_args.args[0], "/api/agents/builder/chat/turns")
+
+    def test_fresh_bound_report_without_private_fields(self):
+        p = fixture("report", view="sessions")
+        data = dict(version=1, observed=time.time()*1000, agent="atlas",
+                    items=[{"title": "Session", "arguments": "private"}])
+        p.http = Mock(return_value=data)
+        self.assertNotIn("private", json.dumps(p.report()))
+        for update in (dict(agent="other"), dict(version=2), dict(observed=0)):
+            p.http.return_value = {**data, **update}
+            with self.assertRaises(Denied):
+                p.report()
+
+    def test_workboard_scope_blockers_and_deadlines(self):
+        p = fixture("workboard", project="AG")
+        issue = dict(key="AG-1", project="AG", title="Ship", state="ready", assignee="atlas",
+                     metadata={"due_at": "2027-01-01"})
+        p.http = Mock(return_value={"issues": [issue, dict(issue, assignee="other"), dict(issue, project="BG")],
+                                    "blocked_issues": ["AG-1"], "activity": {"items": []}})
+        result = p.tasks()
+        self.assertEqual(result["metrics"], {"Assigned": 1, "Blocked": 1, "Done": 0})
+        self.assertIn("2027-01-01", result["items"][0]["detail"])
+
+    def test_reviews_exclude_replaced_expired_and_approved_requests(self):
+        p = fixture("gateway")
+        row = dict(id="test", agent="atlas", route="deploy", approved=False, stale_policy=False,
+                   expires_in_seconds=30)
+        p.http = Mock(return_value={"approvals": [row, dict(row, stale_policy=True),
+                         dict(row, approved=True), dict(row, expires_in_seconds=0), dict(row, agent="other")]})
+        self.assertEqual(len(p.reviews()["reviews"]), 1)
+        p.http.return_value = {"approvals": []}
+        self.assertEqual(p.reviews()["reviews"], [])
+
+    def test_routing_receipts_are_counted_once_and_no_unknown_zero(self):
+        p = fixture("router")
+        route = dict(state="ok", recent_request={"request_id": "r", "usage": {"input_tokens": 21}},
+                     server_metrics={"requests_waiting": 0})
+        p.http = Mock(return_value={"requests_total": 7, "routes": {"a": route, "b": route}})
+        data = p.metrics()
+        self.assertEqual(data["metrics"]["requests_total"], 7)
+        self.assertEqual(str(data).count("input_tokens 21"), 1)
+        self.assertIn("queued 0", str(data))
+        self.assertIn("tokens/s unknown", str(data))
+
+    def test_inspection_rechecks_scope_and_projects_metadata(self):
+        p = fixture("forge", work_id="build")
+        p.http = Mock(side_effect=[
+            {"result": {"runs": [{"work_id": "build", "run_id": "r", "status": "INTERRUPTED"}]}},
+            {"result": []},
+            {"result": {"run_id": "r", "work_id": "build", "steps": [
+                {"function_name": "compile", "error": "sensitive", "output": "sensitive"}]}},
+        ])
+        p.workflows()
+        with self.assertRaises(Denied):
+            p.inspect("other")
+        result = p.inspect("r")
+        self.assertNotIn("sensitive", str(result))
+        self.assertEqual(result["items"][0]["state"], "Failed")
+        self.assertEqual([c.args[1]["method"] for c in p.http.call_args_list], ["runs", "schedules", "inspect"])
+
+    def test_home_scope_and_skill_inventory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / "soulsteads.json"
+            manifest.write_text(json.dumps(dict(name="atlas", runtime="hermes", private="secret")))
+            p = fixture("home", path=tmp)
+            self.assertNotIn("secret", str(p.home()))
+            self.assertEqual(p.home()["metrics"]["runtime"], "hermes")
+            with self.assertRaises(Denied):
+                fixture("home", path=tmp, target="other").home()
+        skills = fixture("skillstore", installed={"notes": "1"})
+        skills.http = Mock(return_value={"result": [{"name": "notes", "latest_reviewed": "2"}]})
+        self.assertIn("Installed 1", str(skills.skills()))
+
+
+if __name__ == "__main__":
+    unittest.main()

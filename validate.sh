@@ -14,4 +14,5 @@ if [[ $# == 1 && $1 == --quick ]]; then exit 0; fi
 if [[ $# != 0 ]]; then echo "Usage: $0 [--quick]" >&2; exit 2; fi
 
 python3 -B tests/test_collect_release.py
+python3 -B tests/test_widgets.py
 cargo test --locked

@@ -8,6 +8,8 @@ Requires Bubblewrap with unprivileged namespaces, OpenSSH (sshd usable as the
 current UID), Git, Python 3, and the two built/installed executables. Bubblewrap
 provides loopback-only networking and a private PID namespace; only the temporary
 fixture directory is writable on the host. This does not run any agent harness.
+Set DASHBOARD_NODE_BIN, CHROMIUM and NODE_PATH to verify the optional
+dashboard against both a reporting and disconnected SSH node.
 Set WORKBOARD_ARCHIVE to a pinned official release archive to add SSH install
 acceptance. Set WORKBOARD_BROWSER_NODE, NODE_PATH and CHROMIUM_BIN as well to
 confirm the install from Manager's Software view using Playwright.
@@ -284,6 +286,13 @@ def verify_workers_stopped():
     raise TestFailure("fixture worker processes remain after listener shutdown")
 
 
+def dashboard(root, url, state):
+    fixture = Path(__file__).with_name("dashboard_ssh.cjs")
+    result = subprocess.run([binary("DASHBOARD_NODE_BIN"), fixture, url, state],
+                            timeout=40, check=False, cwd=root)
+    require(result.returncode == 0, "dashboard browser verification failed")
+
+
 def exercise(root):
     require([name for _, name in socket.if_nameindex()] == ["lo"],
             "expected isolated loopback-only network")
@@ -347,11 +356,24 @@ agents = ['atlas']
                     and by_id["notes"]["mcp_transport"] == "stdio"
                     and all(by_id[key]["agents"] == ["atlas"] and not by_id[key]["actions"]
                             for key in ("external", "notes")), "unexpected remote observations or grants")
+            if "DASHBOARD_NODE_BIN" in os.environ:
+                report = root / "external.json"
+                report.write_text(json.dumps(dict(version=1, agent="atlas", observed=int(time.time()*1000),
+                    items=[dict(title="Remote session through SSH inventory", state="running")])))
+                config = root / "widgets.json"
+                config.write_text(json.dumps(dict(version=1, sources=[dict(id="external", kind="report",
+                    view="sessions", path=str(report), node="fixture-remote", resource="external", agent="atlas")])))
+                config.chmod(0o600)
+                adapter = Path(__file__).resolve().parents[1] / "scripts/widgets/serve.py"
+                manager_cleanup.enter_context(process([sys.executable, "-B", adapter, root, config]))
+                dashboard(root, url, "online")
             policy.write_text(original)
             if "WORKBOARD_ARCHIVE" in os.environ:
                 exercise_workboard(root, manager, url, token)
         local, _ = fleet(url, token, remote_online=False)
         require(local == baseline, "disconnect changed local inventory")
+        if "DASHBOARD_NODE_BIN" in os.environ:
+            dashboard(root, url, "offline")
 
     with manager_server(manager, root) as url:
         local, _ = fleet(url, token, remote_online=False)
@@ -571,6 +593,10 @@ def run_isolated():
                 require(node_path.is_absolute() and node_path.is_dir(), "set NODE_PATH to the Playwright module directory")
                 env["NODE_PATH"] = node_path
         browser_mode = "HERMES_NODE_BIN" in os.environ
+        if "DASHBOARD_NODE_BIN" in os.environ:
+            env["DASHBOARD_NODE_BIN"] = binary("DASHBOARD_NODE_BIN")
+            env["CHROMIUM"] = binary("CHROMIUM")
+            env["NODE_PATH"] = os.environ["NODE_PATH"]
         if browser_mode:
             for name in ("CHROMIUM", "HERMES_NODE_BIN", "MANAGER_BROWSER", "NODE_PATH",
                          "OLD_MANAGER_BIN", "PLAYWRIGHT_BROWSERS_PATH"):

@@ -1,0 +1,213 @@
+# Build a dashboard across machines
+
+Open **Dashboard** after signing in. Select **All machines**, a workspace
+(the machine group in your fleet), a machine or a logical agent. **Edit layout**
+reveals move, width and removal buttons. You can tab to each button and press
+Enter. Use **Add widget** to bring a card back. A narrow screen follows the
+saved order.
+
+Manager stores widget names, widths and order in this browser for each scope.
+Anyone sharing that browser profile can see the names of saved scopes. Chat
+text, images, memory queries and service credentials stay out of layout
+storage. Closing a private panel, leaving Dashboard, signing out or changing
+scope discards its contents, including any unsent draft.
+
+**Fleet health**, **Network topology**, **Software and capabilities** and
+**Activity feed** can use an existing inventory and action history alone.
+Topology groups configured agent IDs across reporting machines. **Restart
+impact** lists agents sharing a resource without running any service command.
+An offline machine has unknown dependencies. TCP observations indicate
+reachability. They cannot establish that an agent sent traffic. A timed
+Manager read includes adapter processing and any wait for the source.
+
+[Connect applications](operations.md#connect-native-applications) to enable
+full-app links. Those destinations must be reachable from your browser. Keep
+the standard web UIs in their own tabs. Only configure embedding for a
+dedicated view that allows your Manager origin. A user must open it explicitly.
+
+## Connect a Workspace chat
+
+Run the optional Python 3 adapter from this source checkout on the Manager
+host as the same OS user. It is a foreground process and requires no Python
+packages. The installer does not start or configure it.
+
+1. Identify the exact machine, resource and agent from Manager inventory.
+   For example, machine `east` might have this entry in its node policy.
+
+   ```toml
+   [[resource]]
+   id = "chat"
+   kind = "messaging"
+   port = 8123
+   agents = ["atlas"]
+   ```
+
+2. Give the appropriate Manager owner access to a private Workspace integration
+   key through your service environment as `WORKSPACE_KEY`. Enable Workspace
+   key login. The adapter signs in to Workspace itself. Use a dedicated
+   deployment or account if the key grants broader access than intended.
+   Every signed-in owner of this Manager can use all registered sources.
+   Layout scopes are filters, never permission boundaries.
+
+3. Create a new private file outside the checkout, for example
+   `$HOME/.config/manager-widgets.json`, with mode 0600. Replace the sample
+   identifiers, origin and target. The target is Workspace's own agent ID.
+   Use the same ID in the app's `chat_agents` map for direct chat links.
+
+   ```json
+   {
+     "version": 1,
+     "sources": [{
+       "id": "atlas-chat",
+       "label": "Build chat",
+       "node": "east",
+       "resource": "chat",
+       "agent": "atlas",
+       "kind": "messaging",
+       "target": "build",
+       "origin": "https://chat.example.org",
+       "credential_env": "WORKSPACE_KEY",
+       "send": false
+     }]
+   }
+   ```
+
+4. Check the configuration, then start the adapter. Set `state` to
+   `$HOME/manager-state` instead for the manual setup. The state directory
+   must belong to you and have mode 0700.
+
+   ```sh
+   state="$HOME/.soulsteads/manager"
+   config="$HOME/.config/manager-widgets.json"
+   python3 -B scripts/widgets/serve.py "$state" "$config" --check
+   python3 -B scripts/widgets/serve.py "$state" "$config"
+   ```
+
+   The first command checks the declaration offline. The second listens on
+   `widgets.sock` inside the private state directory. It has no network
+   listener. Use Ctrl+C to stop it. Restart it after configuration or key
+   changes. Restarting invalidates every previous binding. If a crash left
+   the socket file behind, first confirm the old process is gone.
+
+5. Refresh Manager. In **Mini chat**, check the selected provider, machine,
+   agent and target, then choose **Open conversation**. Expect up to ten
+   recent turns. To grant text sending, explicitly change `send` to `true`
+   and restart the adapter. Refresh and reopen the conversation.
+
+The adapter checks the current conversation and revision before sending.
+Workspace checks the revision at admission. If an acknowledgement is lost,
+Manager keeps the draft in memory and does not retry. Use **Check conversation**
+and verify the transcript before sending again. If the registration disappears,
+copy the draft before closing the panel and verify delivery in Workspace.
+
+## Choose data sources
+
+Add entries to `sources` with distinct IDs. Each binds a single `node`,
+`resource` and logical `agent`. The native kind must match inventory. Map
+`target` to a product identity when it differs. App links come from Manager's
+own registry. HTTP sources use an origin without a path, credentials, query or
+fragment. Use HTTPS with a trusted certificate across machines, optionally
+with a PEM `ca_file`. Plain HTTP is limited to loopback. The adapter never
+follows redirects. Except for Messaging, `credential_env` names a bearer key.
+Use the least privileged product credential available. Computer and Router
+may require keys with powers beyond what their widgets expose.
+
+| Kind | What to configure and expect |
+| --- | --- |
+| `workboard` | Set `project`, `origin` and a dashboard viewer key. The board filters by project and assignee, groups by state, shows blockers and optional `metadata.due_at`, and links to the issue. Metrics reflect the current snapshot. |
+| `harness` | Set absolute paths for `binary`, `home` and `config` on the adapter host. The agent ID must match. Use a dedicated observer config with the same workspace and literal provider URL. The CLI receives only HOME and PATH. Work, history and seven-day usage come from read-only commands. The optional context estimate previews a one-byte input for the first session. Live writers can prevent that estimate. |
+| `gateway` | Give console inventory access. Pending reviews filter out expired, approved and stale-policy rows. Open Gateway to check current scope and decide. Harness waits, open chat review counts and reporting integrations can also appear here. |
+| `router` | Give status access. Router-wide counters cover process lifetime. Route attempts cover five minutes. Probe latency, latest request usage and sampled queue and generation rates have separate labels. Shared request IDs are projected once per response. Spend requires a billing report. |
+| `forge` | Use a reader credential. Optionally restrict to one `work_id`. Inspect a recent run to see step status and artifact references when returned. No workflow execution, raw outputs, downloads or retries. Use the displayed run ID in Forge to open the original artifacts. |
+| `computer` | Configure the browser viewer origin and key. Start and stop a read-only PNG preview of the active tab. The adapter accepts no keyboard, pointer or control operation. Open the viewer for a separate authorized control session. |
+| `hindsight` | Bind one `bank` and label its sharing `scope`. Only a submitted search calls recall. Scope text is descriptive. Enforce bank permissions at the provider. |
+| `memory` | Use an independent provider accepting a POST with `query` at `/v1/widgets/<id>/search`. Return version 1, the mapped agent, optional `index` status and up to 20 items with title, source and detail. |
+| `home` | Set `path` to an absolute Home directory. The manifest name must match the target. Display runtime, schema and file presence without reading the contents of instructions or memories. |
+| `skillstore` | Use a registry URL as `origin`. Reviewed versions come from `list_skills`. An optional `installed` map of skill names to versions enables comparison with an operator-supplied inventory. |
+| `report` | Connect a local exporter or private HTTPS service as described below. |
+
+For example, use these entries for two independent services.
+
+```json
+[
+  {
+    "id": "board", "node": "west", "resource": "work", "agent": "atlas",
+    "kind": "workboard", "project": "AG", "origin": "https://work.example.org",
+    "credential_env": "WORKBOARD_VIEWER"
+  },
+  {
+    "id": "runtime", "node": "east", "resource": "runner", "agent": "atlas",
+    "kind": "harness", "binary": "/opt/bin/soulsteads-harness",
+    "home": "/srv/atlas/data", "config": "/srv/atlas/observer.toml"
+  }
+]
+```
+
+## Publish independent data
+
+A Hermes deployment or another runtime can publish a small JSON snapshot
+without a Manager library. Use `kind` set to `report` with an absolute `path`
+to a trusted local JSON file, or provide an HTTPS `origin` and `credential_env`
+for GET `/v1/widgets/<id>`. Bind it to the matching enrolled resource. An
+example registration follows.
+
+```json
+{
+  "id": "external", "node": "west", "resource": "hermes", "agent": "atlas",
+  "target": "builder", "kind": "report", "view": "sessions",
+  "path": "/srv/reports/builder.json"
+}
+```
+
+Choose a view from `sessions`, `tasks`, `metrics`, `reviews`, `workflows`,
+`network`, `activity`, `performance` or `catalog`. Use the same format for
+Connector delivery health, ACP capabilities, Platform compatibility, suite
+upgrades, measured network activity and costs. These values require a
+publisher. No exporter is installed automatically.
+
+The following command prints a valid sample. Replace the sample with
+actual measurements, update it at least once a minute and publish files
+atomically. The adapter rejects a mismatched agent, timestamps more than
+30 seconds ahead or snapshots over two minutes old.
+
+```sh
+python3 - <<'PY'
+import json, time
+now = int(time.time() * 1000)
+print(json.dumps({
+    "version": 1, "agent": "builder", "observed": now,
+    "period": "Last hour", "metrics": {"Runs": 4},
+    "items": [{"title": "Build", "state": "running", "detail": "Step 2"}],
+    "events": [{"id": "event-92", "at": now, "session": "build-8", "title": "Build started"}],
+    "reviews": [{"title": "Publish", "state": "pending", "expires": now + 60000}]
+}))
+PY
+```
+
+Times use Unix milliseconds. Use stable event IDs within a source and
+shared task or session IDs only where correlation is intentional. Activity
+shows the latest 50 events. Select a related task or session to filter.
+The publisher must redact sensitive text, expire superseded requests and
+deduplicate any billing totals. Manager keeps totals from separate sources
+separate. No arbitrary provider code, actions or URLs run in the browser.
+
+## Check a connection
+
+If you see inventory only, confirm the state directory and socket owner,
+then refresh. Check the exact node, resource, kind and agent, including
+case. Verify each remote service from the adapter host and each app URL
+from the browser. Read failures clear the affected data. Unavailable and
+unknown values are not zeroes. Stop the adapter to return to inventory only.
+
+Run `python3 -B tests/test_widgets.py` for offline checks. The Linux Chromium
+test `node --test tests/dashboard.cjs` uses the same `CHROMIUM`, `NODE_PATH`
+and `MANAGER_BIN` settings as the Agents suite. To exercise disposable real
+products too, set absolute paths for `WORKBOARD_BIN`, `HARNESS_BIN`,
+`MESSAGING_BIN` and Messaging's `ACP_BIN` test fixture. The test never
+requires a production key or a real model.
+
+For a loopback-only SSH check, follow the prerequisites in
+`tests/ssh_fleet.py` and set `DASHBOARD_NODE_BIN` to the absolute Node.js
+executable along with `CHROMIUM` and `NODE_PATH`. The fixture verifies the
+independent report against remote inventory, then stops SSH and checks
+that the local resource remains visible and the remote links become unknown.

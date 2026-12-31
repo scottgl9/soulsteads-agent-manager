@@ -1,0 +1,272 @@
+const assert = require("node:assert/strict");
+const { spawn, execFileSync } = require("node:child_process");
+const { randomBytes, createHash } = require("node:crypto");
+const { once } = require("node:events");
+const fs = require("node:fs");
+const { createServer } = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const { createInterface } = require("node:readline");
+const { test } = require("node:test");
+const playwright = require("playwright");
+
+async function consoleUrl(manager) {
+  const lines = createInterface({ input: manager.stdout });
+  try {
+    const [url] = await once(lines, "line", {
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.match(url, /^http:\/\/127\.0\.0\.1:\d+$/);
+    return url;
+  } finally {
+    lines.close();
+  }
+}
+
+const {MANAGER_BIN, MESSAGING_BIN, WORKBOARD_BIN, HARNESS_BIN, ACP_BIN} = process.env;
+const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function port() {
+  const server = createServer().listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const value = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return value;
+}
+
+test("dashboard keeps source grants, layouts and private panels separate", async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sam-widgets-"));
+  const file = name => path.join(root, name);
+  const write = (name, content) => fs.writeFileSync(file(name), content, {mode:0o600});
+  const env = {HOME:root, PATH:"/usr/bin:/bin", TOKIO_WORKER_THREADS:"2"};
+  const children = [];
+  function run(bin, args, extra = {}) {
+    const child = spawn(bin, args, {cwd:root, env:{...env,...extra}, stdio:["ignore","pipe","inherit"]});
+    children.push(child);
+    return child;
+  }
+  let browser, frames = 0, searches = 0, reject = false;
+  const server = createServer(async (req,res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const json = body && JSON.parse(body);
+    res.setHeader("content-type","application/json");
+    if (req.url === "/v1/chat/completions") {
+      res.end(JSON.stringify({choices:[{index:0,message:{role:"assistant",content:"Done"},finish_reason:"stop"}],
+        usage:{prompt_tokens:12,completion_tokens:2,total_tokens:14}}));
+    } else if (req.url === "/api" && json.op === "frame") {
+      frames++;
+      if (reject) res.writeHead(403);
+      res.end(JSON.stringify({tab:"Example tab",png:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}));
+    } else if (req.url === "/v1/default/banks/team/memories/recall") {
+      searches++;
+      res.end(JSON.stringify({results:[{text:"Private memory",type:"fact",document_id:"notes"}]}));
+    } else if (req.url === "/status") {
+      res.end(JSON.stringify({requests_total:42,routes:{fast:{state:"ready",last_probe:{latency_ms:31}}}}));
+    } else if (req.url === "/v1/console/inventory") {
+      res.end(JSON.stringify({approvals:[-3,120].map(ttl => ({
+        route:ttl < 0 ? "Expired review" : "Review export",agent:"atlas",expires_in_seconds:ttl,approved:false,stale_policy:false
+      }))}));
+    } else if (req.url === "/api" && json.method === "runs") {
+      res.end(JSON.stringify({result:{runs:[{run_id:"run-1",work_id:"deploy",status:"failed",failure:{step:"compile"}}]}}));
+    } else if (req.url === "/api" && json.method === "inspect" && json.params.run_id === "run-1") {
+      res.end(JSON.stringify({result:{run_id:"run-1",work_id:"deploy",steps:[{function_name:"build binary",error:"redacted"}],
+        output:{artifacts:[{name:"build.log"}]}}}));
+    } else if (req.url === "/api" && json.method === "schedules") {
+      res.end(JSON.stringify({result:[{context:{work_id:"deploy"},schedule_name:"nightly",status:"ACTIVE"}]}));
+    } else res.writeHead(404).end();
+  }).listen(0,"127.0.0.1");
+  await once(server,"listening");
+  t.after(async () => {
+    await browser?.close();
+    for (const c of children.reverse()) if (c.exitCode === null && !c.signalCode) {
+      c.kill();
+      await once(c,"exit").catch(() => {});
+    }
+    server.close();
+    fs.rmSync(root,{recursive:true,force:true});
+  });
+  const key = randomBytes(32).toString("hex");
+  fs.mkdirSync(file("manager"),{mode:0o700});
+  write("manager/key",key);
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const sources = [];
+  const credentials = {FIXTURE:key};
+  const add = (kind, cfg = {}) => sources.push({id:kind,node:"east",resource:kind,agent:"atlas",kind,...cfg});
+  for (const kind of ["computer","gateway","router","forge","hindsight"])
+    add(kind, {origin,credential_env:"FIXTURE",...(kind === "hindsight" ? {bank:"team"} : {})});
+  const event = {title:"Session resumed",id:"same",at:Date.now(),session:"session-1"};
+  write("report.json",JSON.stringify({version:1,agent:"external",observed:Date.now(),
+    items:[{title:"Independent session",state:"running"}],events:[event,event]}));
+  add("report",{resource:"hermes",target:"external",path:file("report.json"),view:"sessions"});
+  if (MESSAGING_BIN && ACP_BIN) {
+    const chat = "http://127.0.0.1:" + await port();
+    for (const dir of ["work","state","state/build"]) fs.mkdirSync(file(dir),{mode:0o700});
+    write("messaging.json",JSON.stringify({stateDir:file("state"),
+      agents:[{id:"build",config:{rateLimitSeconds:0,acp:{command:ACP_BIN,args:["--echo-prompt"]}}}],
+      privateWorkspace:{directory:file("work"),owner:"fixture",origin:chat,browserLogin:true,agents:["build"]}}));
+    credentials.CHAT = execFileSync(MESSAGING_BIN,["workspace","issue-key","--directory",file("work")],{env,cwd:root,encoding:"utf8"}).trim();
+    run(MESSAGING_BIN,["--serve","--config",file("messaging.json")]);
+    add("messaging",{target:"build",send:true,origin:chat,credential_env:"CHAT"});
+  }
+  if (WORKBOARD_BIN) {
+    const board = "127.0.0.1:" + await port();
+    fs.mkdirSync(file("board"),{mode:0o700});
+    const extra = {WORKBOARD_DB:file("board/board.db"),WORKBOARD_ACTOR:"coordinator"};
+    const operation = data => execFileSync(WORKBOARD_BIN,["run",JSON.stringify(data)],{cwd:root,env:{...env,...extra}});
+    for (const id of ["coordinator","atlas"]) operation({op:"agent_register",id,name:id});
+    operation({op:"project_create",key:"AG",name:"Dashboard"});
+    operation({op:"issue_create",project:"AG",kind:"story",title:"Test board task",acceptance_criteria:["Pass"]});
+    operation({op:"issue_transition",key:"AG-1",state:"ready",expected_revision:1});
+    extra.WORKBOARD_ACTOR = "atlas";
+    operation({op:"issue_claim",project:"AG",lease_seconds:900});
+    credentials.VIEWER = "wbv_" + randomBytes(32).toString("hex");
+    run(WORKBOARD_BIN,["web","--listen",board],{...extra,
+      WORKBOARD_DASHBOARD_VIEWER_KEY_SHA256:createHash("sha256").update(credentials.VIEWER).digest("hex")});
+    add("workboard",{project:"AG",origin:"http://" + board,credential_env:"VIEWER"});
+  }
+  if (HARNESS_BIN) {
+    fs.mkdirSync(file("project"));
+    write("agent.toml",'[agent]\nid="atlas"\n[provider]\nmodel="fixture"\nbase_url="'+origin+'/v1"\n[grants]\nworkspace="'+file("project")+'"\n');
+    const child = run(HARNESS_BIN,["--home",file("home"),"--config",file("agent.toml"),"run","Test"]);
+    assert.equal((await once(child,"exit"))[0],0);
+    add("harness",{home:file("home"),config:file("agent.toml"),binary:HARNESS_BIN});
+  }
+  const policy = (id,resources) => {
+    write(id+".toml",'id="'+id+'"\n'+resources.map(kind =>
+      '[[resource]]\nid="'+kind+'"\nkind="'+kind+'"\nport='+server.address().port+'\nagents=["atlas","scout"]\n').join(""));
+  };
+  policy("east",sources.map(s => s.resource));
+  policy("west",["router"]);
+  write("manager/fleet.toml",["east","west","missing"].map(id =>
+    '[[machine]]\nid="'+id+'"\ngroup="Lab"\nlocal="'+file(id+".toml")+'"\n').join("") +
+    sources.filter(s => ["workboard","messaging"].includes(s.kind)).map(s =>
+      '[[app]]\nnode="east"\nresource="'+s.resource+'"\nname="'+s.kind+'"\nurl="'+s.origin+'/"\n'+
+      (s.kind==="messaging"?'chat_agents={atlas="build"}\n':"")).join(""));
+  write("widgets.json",JSON.stringify({version:1,sources}));
+  run("/usr/bin/python3",["-B",path.resolve(__dirname,"../scripts/widgets/serve.py"),file("manager"),file("widgets.json")],credentials);
+  const url = await consoleUrl(run(MANAGER_BIN,["serve",file("manager"),"--port","0"]));
+  browser = await playwright.chromium.launch({executablePath:process.env.CHROMIUM,chromiumSandbox:true,env});
+  const page = await browser.newPage();
+  page.setDefaultTimeout(15000);
+  const errors = [];
+  page.on("pageerror",err => { errors.push(err.message); console.error(err.message); });
+  const click = name => page.getByRole("button",{name,exact:true}).click();
+  const see = str => page.locator(".widgets").getByText(str,{exact:false}).first().waitFor();
+  const addWidget = async id => {
+    await page.getByLabel("Widget type").selectOption(id);
+    await click("Add widget");
+  };
+  async function login() {
+    await page.goto(url);
+    await page.getByLabel("Access key").fill(key);
+    await click("Sign in");
+    await click("Dashboard");
+  }
+  const unauthorized = await page.request.post(url + "/api/widgets", {
+    headers:{Origin:url}, data:{op:"manifest"}
+  });
+  assert.equal(unauthorized.status(),401);
+  await login();
+  const scope = page.getByLabel("Dashboard scope");
+  await scope.selectOption("agent:atlas");
+  await see("Independent session");
+  // A browser cannot select an endpoint or change the operation vocabulary.
+  const malformed = await page.request.post(url + "/api/widgets", {
+    headers:{Origin:url,Authorization:"Bearer "+key}, data:{op:"control",url:"https://example.invalid"}
+  });
+  assert.equal(malformed.status(),422);
+  await see("Review export");
+  assert.equal(await page.getByText("Expired review").count(),0);
+  await see("Session resumed");
+  assert.equal(await page.getByText(/Session resumed/).count(),1);
+  await see("Current links unknown");
+  if (HARNESS_BIN) await see("7d runs");
+  if (WORKBOARD_BIN) {
+    await see("Test board task");
+    assert.match(await page.getByRole("link",{name:/Open AG-1/}).getAttribute("href"),/project=AG&issue=AG-1/);
+  }
+  if (MESSAGING_BIN && ACP_BIN) {
+    await click("Open conversation");
+    const prompt = page.getByLabel("Message",{exact:true});
+    await prompt.fill("Hello from Manager");
+    await click("Send");
+    await page.waitForFunction(() => document.querySelector(".widget-turn p:last-child")?.textContent.includes("Hello from Manager"));
+    assert.equal(await prompt.inputValue(),"");
+    // Admit a second turn at the real service, then drop its HTTP acknowledgement.
+    let sends = 0;
+    await page.route("**/api/widgets", async route => {
+      if (route.request().postDataJSON().op !== "send") return route.continue();
+      sends++;
+      await route.fetch();
+      await route.abort();
+    });
+    await prompt.fill("Unconfirmed draft");
+    await click("Send");
+    await see("Send unconfirmed");
+    assert.equal(await prompt.inputValue(),"Unconfirmed draft");
+    await click("Check conversation");
+    await page.waitForFunction(() => document.querySelectorAll(".widget-turn").length === 2);
+    assert.equal(sends,1);
+    await click("Close");
+  }
+  await click("Edit layout");
+  await page.getByRole("button",{name:"Widen Fleet health"}).press("Enter");
+  await click("Move earlier Applications");
+  await click("Remove Workboard");
+  await click("Done editing");
+  await addWidget("metrics");
+  await see("probe 31 ms");
+  await addWidget("workflows");
+  await see("compile");
+  await see("nightly");
+  await click("Inspect run");
+  await see("build binary");
+  await see("build.log");
+  await addWidget("preview");
+  assert.equal(frames,0);
+  await click("Start preview");
+  await page.locator(".widget-results img").waitFor();
+  await click("Stop preview");
+  const count = frames;
+  await wait(1600);
+  assert.equal(frames,count);
+  reject = true;
+  await click("Start preview");
+  await see("Access denied");
+  await addWidget("knowledge");
+  assert.equal(searches,0);
+  await page.getByLabel("Memory query").fill("secret search");
+  await click("Search");
+  await see("Private memory");
+  await scope.selectOption("agent:scout");
+  await page.locator("#widget-tasks").waitFor();
+  assert.equal(await page.getByText("Private memory").count(),0);
+  assert.equal(await page.getByText("Independent session").count(),0);
+  await addWidget("catalog");
+  await page.goto(url);
+  await click("Dashboard");
+  await scope.selectOption("agent:atlas");
+  await page.locator("#widget-metrics").waitFor();
+  assert.equal(await page.locator(".widget h2").first().innerText(),"Applications");
+  assert.equal(await page.locator("#widget-tasks").count(),0);
+  assert.equal(await page.locator(".widget.wide #widget-fleet").count(),1);
+  fs.renameSync(file("report.json"),file("paused"));
+  await scope.selectOption("machine:east");
+  await see("Unavailable");
+  await see("Review export");
+  fs.renameSync(file("paused"),file("report.json"));
+  await scope.selectOption("workspace:Lab");
+  await see("Independent session");
+  await scope.selectOption("agent:scout");
+  await page.locator("#widget-catalog").waitFor();
+  await page.setViewportSize({width:360,height:760});
+  assert(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  const saved = await page.evaluate(() => JSON.stringify(localStorage));
+  for (const val of [...Object.values(credentials),"secret search","Private memory","Hello from Manager"])
+    assert(!saved.includes(val));
+  await page.route("**/api/widgets", route => route.fulfill({status:401, body:""}));
+  await scope.selectOption("agent:atlas");
+  await page.getByLabel("Access key").waitFor();
+  assert.equal(await page.locator(".widgets").count(),0);
+  assert.deepEqual(errors,[]);
+});
