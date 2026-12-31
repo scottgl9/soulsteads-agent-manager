@@ -49,6 +49,7 @@ async function main() {
     let origin = await start();
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_BIN || undefined,
+      chromiumSandbox: true,
     });
     const page = await browser.newPage({ viewport: { width: 390, height: 850 } });
     const issues = [];
