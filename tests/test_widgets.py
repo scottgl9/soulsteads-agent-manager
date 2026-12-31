@@ -147,6 +147,26 @@ class WidgetTest(unittest.TestCase):
         p.http.return_value = {"approvals": []}
         self.assertEqual(p.reviews()["reviews"], [])
 
+    def test_router_audit_separates_attempts_and_missing_token_samples(self):
+        p = fixture("router", audit=True)
+        def group(route, count, duration, samples, total):
+            fields = {"duration_milliseconds_count": count, "duration_milliseconds_sum": duration,
+                      "usage_total_tokens_samples_total": samples, "usage_total_tokens_total": total,
+                      "attempt_milliseconds_count": 99}
+            return "".join(f'soulsteads_router_audit_{k}{{route="{route}",class="local",endpoint="chat"}} {v}\n'
+                           for k, v in fields.items())
+        header = "soulsteads_router_audit_observations_dropped_total 2\n"
+        first = group("fast", 1, 50, 0, 0)
+        self.assertEqual(p.audit_totals(header + first)["Reported tokens"], "Unknown")
+        totals = p.audit_totals(header + first + group("slow", 3, 550, 2, 0))
+        self.assertEqual(totals["Reported tokens"], 0)
+        self.assertEqual(totals["Token samples / final requests"], "2 / 4")
+        self.assertEqual(totals["Mean request time (ms)"], 150)
+        with self.assertRaises(Denied):
+            p.audit_totals(header + first + first)
+        p.http = Mock(side_effect=[{"routes": {}, "requests_total": 10}, Denied()])
+        self.assertEqual(p.metrics()["metrics"]["Request audit"], "Unavailable")
+
     def test_routing_receipts_are_counted_once_and_no_unknown_zero(self):
         p = fixture("router")
         route = dict(state="ok", recent_request={"request_id": "r", "usage": {"input_tokens": 21}},

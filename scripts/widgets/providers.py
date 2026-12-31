@@ -76,6 +76,8 @@ class Provider:
                 require(cfg.get("credential_env"))
         if self.kind == "messaging":
             require(re.fullmatch("[a-z0-9][a-z0-9-]{0,63}", cfg["target"]))
+        if self.kind == "router":
+            require(type(cfg.get("audit", False)) is bool)
         if self.kind == "workboard":
             require(cfg.get("project"))
         if self.kind == "hindsight":
@@ -88,7 +90,8 @@ class Provider:
             conn = http.client.HTTPSConnection(u.hostname, u.port, context=context, timeout=4)
         else:
             conn = http.client.HTTPConnection(u.hostname, u.port, timeout=4)
-        headers = {"Accept": "application/json"}
+        audit = self.kind == "router" and path == "/metrics"
+        headers = {"Accept": "text/plain" if audit else "application/json"}
         key = os.environ[self.cfg["credential_env"]] if self.cfg.get("credential_env") else None
         if "credential_env" in self.cfg:
             require(key and key.strip())
@@ -125,7 +128,7 @@ class Provider:
                 raise ValueError("Provider rejected request")
             raw = response.read(LIMIT + 1)
             require(len(raw) <= LIMIT)
-            return json.loads(raw)
+            return raw.decode() if audit else json.loads(raw)
         finally:
             conn.close()
 
@@ -315,6 +318,39 @@ class Provider:
                   for k in data.get("keys", []) if k["agent"] == self.target and k["expires_in_seconds"] > 0]
         return {"reviews": reviews, "items": grants}
 
+    @staticmethod
+    def audit_totals(text):
+        # Router writes one final observation per request. Attempts, retries,
+        # intermediate events and histogram buckets must never be added to it.
+        prefix = "soulsteads_router_audit_"
+        keys = {"duration_milliseconds_sum", "duration_milliseconds_count",
+                "usage_total_tokens_samples_total", "usage_total_tokens_total"}
+        groups = {}
+        dropped = None
+        for line in text.splitlines():
+            if not line.startswith(prefix):
+                continue
+            name, _, sample = line[len(prefix):].partition(" ")
+            field, _, labels = name.partition("{")
+            if field == "observations_dropped_total":
+                require(dropped is None and sample.isdecimal())
+                dropped = int(sample)
+            elif field in keys:
+                require(re.fullmatch(r'route="[a-zA-Z0-9._-]{1,64}",class="[a-zA-Z0-9._-]{1,64}",endpoint="[a-zA-Z0-9._-]{1,64}"}', labels))
+                row = groups.setdefault(labels, {})
+                require(len(groups) <= 1024 and field not in row and sample.isdecimal())
+                row[field] = int(sample)
+        require(dropped is not None and all(row.keys() == keys for row in groups.values()))
+        totals = {key: sum(row[key] for row in groups.values()) for key in keys}
+        count = totals["duration_milliseconds_count"]
+        coverage = totals["usage_total_tokens_samples_total"]
+        require(coverage <= count)
+        return {"Final requests observed": count,
+                "Mean request time (ms)": round(totals["duration_milliseconds_sum"] / count, 2) if count else "Unknown",
+                "Reported tokens": totals["usage_total_tokens_total"] if coverage else "Unknown",
+                "Token samples / final requests": f"{coverage} / {count}",
+                "Dropped metric observations": dropped}
+
     def metrics(self):
         data = self.http("/status")
         metrics = select(data, "requests_total", "rejects_total", "upstream_errors_total", "traffic_window_seconds")
@@ -338,6 +374,11 @@ class Provider:
                 value = telemetry.get(key)
                 detail.append(f"{label} {value if value is not None else 'unknown'}")
             rows.append(item(name, route["state"], " · ".join(detail)))
+        if self.cfg.get("audit"):
+            try:
+                metrics.update(self.audit_totals(self.http("/metrics")))
+            except (Denied, OSError, ValueError, OverflowError, http.client.HTTPException):
+                metrics["Request audit"] = "Unavailable"
         metrics["Spend"] = "Not reported"
         now = int(time.time() * 1000)
         events = [item(e["route"], e["stage"], str(e["elapsed_ms"]) + " ms",
