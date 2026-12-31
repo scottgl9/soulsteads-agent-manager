@@ -10,8 +10,6 @@ const https = require("node:https");
 const net = require("node:net");
 const {join, resolve} = require("node:path");
 const {setTimeout:pause} = require("node:timers/promises");
-const {chromium} = require("playwright");
-const profile = JSON.parse(fs.readFileSync(process.argv[2]));
 const binaries = resolve(__dirname, "../../");
 const binary = (product, name) => join(binaries, "soulsteads-agent-" + product, "target/debug", name);
 const manager = binary("manager", "soulsteads-agent-manager");
@@ -19,6 +17,9 @@ const board = binary("workboard", "soulsteads-workboard");
 const chat = binary("messaging", "soulsteads-messaging");
 const fixture = process.env.ACP_FIXTURE || binary("messaging", "acp-fixture");
 const boardOnly = process.argv.includes("--board-only");
+const names = process.argv.find(arg=>arg.startsWith("--consoles="))?.split("=")[1].split(",").filter(Boolean)
+  ?? (boardOnly ? [] : ["gateway","router","python","native","forge"]);
+const expectedPath=process.argv.find(arg=>arg.startsWith("--qualification-manifest="))?.slice("--qualification-manifest=".length);
 // Keep disposable provider credentials out of child processes and browser
 // environments. Only the selected login form and the Forge service need them.
 const {TEAM_LDAP_UUID:ldapId, TEAM_LDAP_PASSWORD:ldapPassword,
@@ -28,6 +29,14 @@ delete process.env.TEAM_LDAP_PASSWORD;
 delete process.env.FORGE_TEST_DATABASE_URL;
 assert.ok((!ldapId && !ldapPassword) || (ldapId && ldapPassword),
   "Set both TEAM_LDAP_UUID and TEAM_LDAP_PASSWORD for the disposable ivy user");
+const options={boardOnly,consoles:names,ownerSignout:process.argv.includes("--owner-signout"),
+  login:ldapId?"ldaps":"password",browserTls:"fixture-exception"};
+const receipt=require("./managed-lineup-provenance.cjs").observe({
+  binaries,manager,board,chat,fixture,boardOnly,names,expectedPath,options
+});
+console.log(JSON.stringify(receipt));
+const profile = JSON.parse(fs.readFileSync(process.argv[2]));
+const {chromium} = require("playwright");
 const root = fs.mkdtempSync(join(fs.realpathSync(process.env.TEST_HOME || require("node:os").homedir()), "sso-"));
 process.umask(0o077);
 const save = (file, data) => fs.writeFileSync(join(root,file), typeof data==="string"?data:JSON.stringify(data));
@@ -103,8 +112,6 @@ async function test(){
   const clients=["board","chat"].map((name,i)=>({
     client_id:name+suffix,product_origin:[wb,msg][i],client_secret:randomBytes(32).toString("base64url")
   }));
-  const names = process.argv.find(arg=>arg.startsWith("--consoles="))?.split("=")[1].split(",").filter(Boolean)
-    ?? (boardOnly ? [] : ["gateway","router","python","native","forge"]);
   const products = await require("./managed-consoles.cjs").prepare({
     root,binaries,proxy,port,run,save,start,ready,stop,names,forgeDatabase
   });

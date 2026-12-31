@@ -63,10 +63,23 @@ Agent Home and Harness run in a local user or agent context. Computer's local vi
 
 Use sibling source checkouts, the locked debug builds of the products above and Manager, and the Messaging `acp-fixture` binary. Build Skillstore in its `rust` directory. Install Node.js with Playwright, Chromium, OpenSSL and Python 3. Provide a disposable, initialized version 2 Manager profile with a test PostgreSQL database, a separate empty PostgreSQL database for Forge through `FORGE_TEST_DATABASE_URL`, and a private scratch parent through `TEST_HOME`. Set `CHROMIUM` to the installed executable.
 
+Use a separate expected-input manifest supplied by the reviewer or by the prebuilt-artifact producer, not generated from the artifacts under test. The manifest is required before the profile is opened or any disposable services start:
+
 ```sh
-node tests/managed-lineup.cjs "$TEST_PROFILE"
+node tests/managed-lineup.cjs "$TEST_PROFILE" --qualification-manifest="$EXPECTED_INPUTS"
 ```
+
+Use schema version 1, an exact `revisions` map of selected repositories (40-character lowercase Git commits), and an exact `artifacts` map of selected prebuilt artifact SHA-256 values (64-character lowercase hex). Full lineup keys are:
+
+- Revisions: manager, workboard, messaging, gateway, router, skillstore, forge.
+- Artifacts: manager, workboard, messaging, acp-fixture, gateway, router, forge, skillstore-native, skillstore-python-src.
+
+The Rust binaries and ACP fixture are hashed by file bytes. The Python fixture currently imports the checkout's `src` directory, not a built wheel. Its digest is SHA-256 of compact JSON containing a depth-first list of sorted directory entries as `[relative/path, sha256]` pairs, using slash separators. All regular files are included; non-regular entries are rejected. For smaller selections include only the selected repositories/artifacts; native Skillstore also needs the Python source because setup uses it. Specify the source revision and expected digest for any configured ACP fixture override. Uncommitted source changes, missing/malformed manifest fields, different selected revisions or different artifact bytes prevent startup.
+
+The runner emits a content-free `lineup-input-observation` record with exact observed revisions, expected-matching digests and selected login/logout/browser/console options. It does not emit credential values, profile contents, or absolute paths. Retain the record with the run's final results, and independently verify how each input artifact was built; this preflight does not prove build provenance or immutable custody, does not verify browser ingress TLS, and does not replace product-specific tests or the shared Platform source provenance review. The browser still uses its existing fixture certificate exception. The missing-profile restart assertion remains Workboard-only.
+
+The fixture captures its optional LDAPS and Forge database inputs in the parent only, removes those environment values before invoking Git metadata checks, and delays opening the disposable profile and importing the browser module until the receipt preflight succeeds. The Python source tree receipt is not an installed wheel receipt.
 
 The default run signs in with a PostgreSQL-backed password and checks the team member's own logout. Add `--owner-signout` to have the owner sign the member out from another browser context and verify revocation across all dashboards. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
 
-The run creates test accounts and application grants and initializes Forge data. Discard both test databases afterwards. The browser uses a disposable certificate. Product backchannels validate it. The script tests local-login denial, mapped privileges, product logout and renewed consent, outages, global logout and loss of a required profile. For a smaller run, use `--board-only` or `--consoles=gateway,router,python,native` to select the additional dashboards. Run the [Manager API checks](team-access.md) separately against a fresh schema. Live Google and domain-controller checks require dedicated provider test accounts.
+The run creates test accounts and application grants and initializes Forge data. Discard both test databases afterwards. The browser uses a disposable certificate. Product backchannels validate it. The script tests local-login denial, mapped privileges, product logout and renewed consent, outages, global logout and Workboard loss of a required profile. For a smaller run, use `--board-only` or `--consoles=gateway,router,python,native` to select the additional dashboards. Run the [Manager API checks](team-access.md) separately against a fresh schema. Live Google and domain-controller checks require dedicated provider test accounts.
