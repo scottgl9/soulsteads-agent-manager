@@ -17,6 +17,10 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
   const catalog = new Map(), cards = new Map(), readings = new Map(), pending = new Set();
   let scope = "fleet", groupFilter, inspection, snapshot, root, picker, add, hint, grid, edit, layout, timer, expiry;
   let epoch = 0, editing = false, connecting = false, manifestAt = 0;
+  let inventoryGeneration = 0, inventoryPaused = true;
+  const inventoryWaiting = () => snapshot?.loading.has("fleet") || snapshot?.loading.has("apps") || snapshot?.vaultFleetPending;
+  const inventoryReady = () => Boolean(snapshot?.available.fleet && snapshot.available.apps && !inventoryWaiting());
+  const sourceReady = () => inventoryReady() && manifestAt !== 0;
   let machines = [], rows = [], eligible = [], participants = [];
   const stamp = ms => ms ? new Date(ms).toLocaleString() : "Unknown";
   const heading = value => el("strong", value);
@@ -141,8 +145,15 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
   }
   function show(out, state) {
     snapshot = state;
+    const paused = !inventoryReady();
+    if (paused !== inventoryPaused) {
+      inventoryPaused = paused;
+      ++inventoryGeneration;
+      manifestAt = 0;
+      if (paused) inspection = null;
+    }
     if (root) {
-      if (!state.loading.size) { manifestAt = 0; refresh(); }
+      refresh();
       return;
     }
     picker = select("Dashboard scope");
@@ -206,7 +217,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       !scope.startsWith("agent:") || agentIds(r).includes(scope.slice(6))).map(r => ({m, r})));
     participants = [...new Set(rows.flatMap(({r}) => agentIds(r)))]
       .filter(id => !scope.startsWith("agent:") || scope === "agent:" + id).sort();
-    eligible = [...catalog.values()].filter(inScope);
+    eligible = sourceReady() ? [...catalog.values()].filter(inScope) : [];
     for (const source of readings.keys()) if (!eligible.includes(source) || !wanted(source)) readings.delete(source);
   }
   const wanted = s => s.operations.includes("read") && !privateViews.has(s.view) &&
@@ -217,7 +228,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
   function refresh() {
     chooseScope();
     draw();
-    if (snapshot.loading.size || document.hidden) return;
+    if (!inventoryReady() || snapshot.loading.size || document.hidden) return;
     if (Date.now() - manifestAt > 45000) {
       if (!connecting) void list();
       return;
@@ -229,12 +240,16 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     }
   }
   async function list() {
-    const generation = epoch;
+    const generation = epoch, inventory = inventoryGeneration;
     connecting = true;
     let manifest;
     try { manifest = await api("widgets", {op: "manifest"}); } catch {}
     if (generation !== epoch) return;
     connecting = false;
+    if (inventory !== inventoryGeneration || !inventoryReady()) {
+      refresh();
+      return;
+    }
     manifestAt = Date.now();
     const before = new Map(catalog);
     catalog.clear();
@@ -248,9 +263,11 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     refresh();
   }
   async function request(s, op, extra = {}) {
+    const inventory = inventoryGeneration;
+    const current = () => sourceReady() && inventory === inventoryGeneration && eligible.includes(s);
     let result;
     for (let attempt = 0; attempt < 6; attempt++) {
-      if (!eligible.includes(s)) throw Error("Source changed");
+      if (!current()) throw Error("Source changed");
       try { result = await api("widgets", {op, source: s.id, binding: s.binding, ...extra}); }
       catch (error) {
         if (error.message !== "429") throw error;
@@ -260,11 +277,12 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       if (op !== "read" || result.error !== "busy") break;
       await new Promise(resolve => setTimeout(resolve, 100 * 2 ** attempt));
     }
-    if (!eligible.includes(s) || result.version !== 1 || !result.data)
+    if (!current() || result.version !== 1 || !result.data)
       throw Error(result.error === "denied" ? "Access denied" : "Unavailable");
     return result;
   }
   async function read(s) {
+    const inventory = inventoryGeneration;
     pending.add(s);
     const started = performance.now();
     let result;
@@ -274,7 +292,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         observed: readings.get(s)?.observed};
     }
     pending.delete(s);
-    if (!eligible.includes(s) || !wanted(s)) return;
+    if (inventory !== inventoryGeneration || !eligible.includes(s) || !wanted(s)) return;
     const elapsed = result.data ? Math.round(performance.now() - started) : null;
     readings.set(s, {...result, elapsed, checked: Date.now()});
     if (pending.size < 6 && eligible.some(entry => wanted(entry) && !pending.has(entry) &&
@@ -282,7 +300,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     else draw();
   }
   function linkFor(s) {
-    return snapshot.apps.find(app => app.node === s.node && app.resource === s.resource);
+    return inventoryReady() && eligible.includes(s) && snapshot.apps.find(app => app.node === s.node && app.resource === s.resource);
   }
   function sourceLine(s) {
     const line = box("row widget-source", heading(s.label), el("small", s.node + " / " + s.resource + " · " + (s.agent || "Machine")));
@@ -300,6 +318,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       box("widget-stat", el("strong", v), el("small", k.replaceAll("_", " ")))));
   }
   async function inspect(s, run) {
+    if (!sourceReady() || !eligible.includes(s)) return;
     const view = inspection = {s, run, rows: null};
     draw();
     try { view.rows = (await request(s, "inspect", {run})).data.items; }
@@ -312,7 +331,8 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     const active = focus?.closest(".widget");
     const key = focus?.textContent;
     const offline = machines.filter(m => !m.online);
-    hint.textContent = "Inventory · " + stamp(snapshot.readAt) +
+    hint.textContent = (inventoryReady() ? "Inventory · " + stamp(snapshot.readAt) :
+      inventoryWaiting() ? "Checking current inventory…" : "Current inventory unavailable") +
       (offline.length ? " · Unknown inventory on " + offline.map(m => m.id).join(", ") : "") +
       (!catalog.size ? " · Inventory only. Connect optional sources with the widget adapter." : "");
     for (const [id, panel] of cards) {
@@ -325,7 +345,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         for (const m of machines) area.append(line(m.id, m.group, m.online ? m.transport.toUpperCase() : "Unknown"));
         if (participants.length) area.append(box("row", ...participants.map(id => ctl(id, () => inspectAgent(id)))));
       } else if (id === "apps") {
-        for (const app of snapshot.apps) {
+        for (const app of inventoryReady() ? snapshot.apps : []) {
           const row = rows.find(({m,r}) => m.id === app.node && r.id === app.resource);
           if (!row) continue;
           const group = box("widget-line", box("widget-label", heading(app.name), el("small", bindingKey(app))));
@@ -513,13 +533,14 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     panel.body.append(controls, status, results);
     if (id === "chat") panel.body.append(composer, retry);
     let active, tick, changed = 0, busy = false, revision, conversation, unconfirmed = false;
+    let paused = false, sending = false;
     function close() {
       ++changed;
       clearTimeout(tick);
       active = null;
       panel.review = null;
       revision = conversation = undefined;
-      busy = unconfirmed = false;
+      busy = unconfirmed = sending = false;
       choose.disabled = false;
       start.hidden = false;
       stop.hidden = retry.hidden = composer.hidden = true;
@@ -528,6 +549,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       results.replaceChildren();
     }
     function begin(browse = false) {
+      if (!sourceReady()) return;
       const s = eligible.find(entry => entry.id === choose.value && entry.view === id);
       const listing = browse === true && id === "knowledge";
       if (!s || (listing && !s.operations.includes("recent")) ||
@@ -544,7 +566,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       void poll(s, listing);
     }
     async function poll(s, listing = false) {
-      if (!s || busy || s !== active) return;
+      if (!sourceReady() || !eligible.includes(s) || !s || busy || s !== active) return;
       clearTimeout(tick);
       const token = ++changed;
       busy = true;
@@ -619,11 +641,11 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
       }
     }
     async function submit() {
-      if (!active || revision === undefined || !prompt.value.trim() || send.disabled) return;
+      if (!sourceReady() || !eligible.includes(active) || !active || revision === undefined || !prompt.value.trim() || send.disabled) return;
       if (unconfirmed && !window.confirm("The last send was not confirmed. Send this draft now?")) return;
       const token = ++changed;
       clearTimeout(tick);
-      busy = send.disabled = prompt.disabled = true;
+      sending = busy = send.disabled = prompt.disabled = true;
       status.textContent = "Sending…";
       try {
         const {data} = await request(active, "send", {revision, conversation, text: prompt.value});
@@ -631,12 +653,12 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         if (data.accepted !== true) throw Error("Unknown");
         prompt.value = "";
         unconfirmed = false;
-        prompt.disabled = busy = false;
+        prompt.disabled = busy = sending = false;
         status.textContent = "Accepted. Checking for a reply…";
         await poll(active);
       } catch {
         if (token !== changed) return;
-        prompt.disabled = busy = false;
+        prompt.disabled = busy = sending = false;
         unconfirmed = true;
         revision = undefined;
         retry.hidden = false;
@@ -647,6 +669,27 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
     panel.stop = close;
     panel.update = () => {
       const sources = eligible.filter(s => s.view === id);
+      if (!sourceReady()) {
+        if (!paused) {
+          paused = true;
+          ++changed;
+          clearTimeout(tick);
+          if (sending) unconfirmed = true;
+          sending = busy = false;
+          panel.review = null;
+          revision = undefined;
+          results.replaceChildren();
+        }
+        choose.disabled = start.disabled = send.disabled = retry.disabled = recent.disabled = true;
+        prompt.disabled = id === "knowledge";
+        status.textContent = inventoryWaiting() || inventoryReady()
+          ? "Checking current inventory and source. Actions paused."
+          : "Current inventory unavailable. Actions paused.";
+        return;
+      }
+      const rechecked = paused;
+      paused = false;
+      recent.disabled = retry.disabled = false;
       if (active && !sources.includes(active)) {
         if (id === "chat" && prompt.value) {
           ++changed;
@@ -656,13 +699,32 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
           send.disabled = true;
           prompt.disabled = false;
           revision = undefined;
-          busy = false;
+          if (sending) unconfirmed = true;
+          sending = busy = false;
           retry.hidden = true;
-          status.textContent = "Source disconnected. Send status unknown. Copy your draft before closing and verify in Messaging.";
+          status.textContent = unconfirmed
+            ? "Source disconnected. Send status unknown. Copy your draft before closing and verify in Messaging."
+            : "Source disconnected. Unsent draft retained. Copy your draft before closing.";
           return;
         }
         close();
         status.textContent = "Source changed or disconnected.";
+      }
+      if (rechecked && active) {
+        if (id === "chat") {
+          send.disabled = true;
+          retry.hidden = false;
+          status.textContent = unconfirmed ? "Send unconfirmed. Draft retained. Check the conversation before retrying."
+            : "Inventory checked. Check the conversation before sending.";
+          if (!busy && !unconfirmed && !prompt.value.trim()) void poll(active);
+        } else if (id === "preview") {
+          if (!busy) void poll(active);
+        } else {
+          const query = prompt.value;
+          close();
+          prompt.value = query;
+          status.textContent = "Inventory checked. Submit the search again or choose Recent memories.";
+        }
       }
       if (!active) {
         prompt.disabled = false;
@@ -670,7 +732,7 @@ window.ManagerDashboard = function ({api, el, box, btn, badge, text, names, agen
         choose.disabled = start.disabled = !sources.length;
         if (id === "knowledge") allowBrowse();
         if (!sources.length) status.textContent = "No matching source in this scope.";
-        else if (status.textContent === "No matching source in this scope.") status.textContent = "";
+        else if (status.textContent === "No matching source in this scope." || (rechecked && status.textContent.endsWith("Actions paused."))) status.textContent = "";
       }
     };
   }
