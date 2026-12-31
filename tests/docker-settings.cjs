@@ -15,10 +15,12 @@ test("the owner grants and revokes exact IDs, including missing containers", { t
   const socket = path.join(root, "engine.sock");
   const key = randomBytes(32).toString("hex");
   let id = "a".repeat(64);
+  let reads = 0;
   const started = "2026-01-01T00:00:00Z";
   const engine = require("node:http").createServer((req, res) => {
     const pathname = req.url.split("?")[0];
     assert.equal(req.method, "GET");
+    reads++;
     if (pathname === "/version") return res.end(JSON.stringify({ ApiVersion: "1.44", MinAPIVersion: "1.24" }));
     if (pathname === "/v1.44/info") return res.end(JSON.stringify({ ID: "test", CgroupDriver: "systemd" }));
     if (pathname === "/v1.44/containers/json")
@@ -46,9 +48,34 @@ test("the owner grants and revokes exact IDs, including missing containers", { t
     const page = await browser.newPage();
     page.setDefaultTimeout(12000);
     const button = name => page.getByRole("button", {name, exact: true});
-    await page.goto(line.toString().trim());
+    const origin = line.toString().trim();
+    await page.goto(origin);
     await page.getByLabel("Access key").fill(key);
+    const ownerRequest = page.waitForRequest(r => r.url() === `${origin}/api/fleet`);
     await button("Sign in").click();
+    const authorization = (await ownerRequest).headers().authorization;
+    assert.ok(authorization.startsWith("Bearer owner."));
+    const readSettings = (node, auth) => fetch(`${origin}/api/settings/docker/${node}`, {
+      method: "POST", headers: { origin, "content-type": "application/json", ...(auth ? { authorization: auth } : {}) }, body: "{}",
+    });
+    const originalPolicy = fs.readFileSync(policy, "utf8");
+    const fleetPath = path.join(root, "fleet.toml");
+    const originalFleet = fs.readFileSync(fleetPath, "utf8");
+    const beforeReads = reads;
+    assert.equal((await readSettings("local")).status, 401);
+    assert.equal((await readSettings("local", `Bearer ${key}`)).status, 401);
+    assert.equal((await readSettings("not-enrolled", authorization)).status, 400);
+    const alternate = path.join(root, "alternate.toml");
+    write("alternate.toml", originalPolicy);
+    try {
+      write("fleet.toml", `[[machine]]\nid="local"\nlocal="${alternate}"\n`);
+      const refusal = await readSettings("local", authorization);
+      assert.equal(refusal.status, 400);
+      assert.match((await refusal.json()).error, /Reload the current local inventory/);
+      assert.equal(fs.readFileSync(alternate, "utf8"), originalPolicy);
+    } finally { write("fleet.toml", originalFleet); }
+    assert.equal(fs.readFileSync(policy, "utf8"), originalPolicy);
+    assert.equal(reads, beforeReads);
     await button("Settings").click();
     const load = () => button("Load Docker settings").click();
     const allow = page.getByLabel("Allow stop");
