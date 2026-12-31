@@ -1,6 +1,105 @@
 "use strict";
-// Append observation-only registrations to the latest validated document.
+// Keep component registration separate from explicit Docker lifecycle grants.
 window.ManagerSettingsGuided = (() => {
+  function dockerSettings(out, { api, el, text, box, btn, dirty, refresh }, names) {
+    const machine = el("select");
+    for (const name of names) if (name.startsWith("node:")) machine.add(new Option(name.slice(5), name));
+    if (!machine.options.length) return;
+    const field = (caption, control) => {
+      const label = el("label", caption);
+      control.setAttribute("aria-label", caption);
+      label.append(control);
+      return label;
+    };
+    const status = el("p");
+    status.setAttribute("role", "status");
+    const controls = box("docker-controls");
+    const load = btn("Load Docker settings", () => request());
+    const card = box("card settings-guided", el("h2", "Local Docker access"),
+      text("Choose a trusted engine. Access to a rootful Docker socket is privileged. SSH policies stay on their owning hosts."),
+      field("Docker machine", machine), load, status, controls);
+    out.append(card);
+    machine.onchange = () => { controls.replaceChildren(); status.textContent = ""; };
+
+    async function request(edit, summary) {
+      if (dirty()) { status.textContent = "Save or discard the advanced editor changes first."; return; }
+      const name = machine.value;
+      const node = name.slice(5);
+      if (edit && !window.confirm(`Change Docker access on ${node}?\n${summary}`)) return;
+      const route = "settings/docker/" + encodeURIComponent(node);
+      load.disabled = machine.disabled = true;
+      controls.replaceChildren();
+      status.textContent = edit ? "Saving Docker access…" : "Reading Docker access…";
+      let saved = false;
+      try {
+        if (edit) {
+          await api(route, { edit });
+          saved = true;
+          if (!dirty()) await refresh(name);
+        }
+        const data = await api(route, {});
+        if (!card.isConnected) return;
+        status.textContent = (saved ? "Docker access saved. " : "") +
+          (data.docker?.observe ? `Engine status: ${data.report.status}. Refresh Containers to see current access.` : "Docker observation is off.");
+        renderPolicy(data);
+      } catch (error) {
+        status.textContent = (saved ? "Saved. Reload Docker settings to verify. " : "") + error.message;
+      } finally { load.disabled = machine.disabled = false; }
+    }
+
+    function renderPolicy({ revision, docker, report, sockets }) {
+      const save = (change, summary) => request({ revision, change }, summary);
+      if (!docker?.observe) {
+        const socket = el("select");
+        for (const path of sockets) socket.add(new Option(path, path));
+        controls.append(field("Docker socket", socket),
+          btn("Enable observation", () => save({ kind: "observe", socket: socket.value },
+            "Enable read-only inventory through " + socket.value)));
+        return;
+      }
+      const grants = new Map(docker.control.map(g => [g.id, g.actions]));
+      const rows = new Map(report.containers.map(c => [c.id, c]));
+      controls.append(text("Socket: " + docker.socket));
+      if (!grants.size) controls.append(btn("Disable observation", () => save({ kind: "disable" }, "Stop Docker observation.")));
+      else controls.append(text("Revoke all grants before disabling observation."));
+      if (report.truncated || report.partial) controls.append(text("The engine returned an incomplete inventory."));
+      if (!rows.size && !grants.size) return;
+      const target = el("select");
+      for (const id of new Set([...rows.keys(), ...grants.keys()])) {
+        const label = rows.has(id) ? rows.get(id).name || "Unnamed" : "Missing";
+        target.add(new Option(`${label} · ${id.slice(0, 12)}${grants.has(id) ? " · granted" : ""}`, id));
+      }
+      const actions = box("docker-actions");
+      function select() {
+        const id = target.value;
+        const granted = grants.get(id) || [];
+        const choices = new Map();
+        actions.replaceChildren(text("Full container ID"), el("code", id),
+          text("Current grant: " + (granted.join(", ") || "none")));
+        if (rows.has(id)) {
+          for (const action of new Set(["start", "restart", "stop", ...granted])) {
+            const input = el("input");
+            input.type = "checkbox";
+            input.checked = granted.includes(action);
+            choices.set(action, input);
+            actions.append(field("Allow " + action, input));
+          }
+          const apply = btn("Save container access", () => {
+            const allowed = [...choices.keys()].filter(action => choices.get(action).checked);
+            if (!allowed.length) { status.textContent = "Choose an action or revoke the current grant."; return; }
+            save({ kind: "control", id, actions: allowed }, `${docker.socket}\n${id}\nAllow only ${allowed.join(", ")}.`);
+          });
+          actions.append(apply);
+        }
+        if (granted.length) actions.append(btn("Revoke container access", () =>
+          save({ kind: "control", id, actions: [] }, `${docker.socket}\nRevoke all actions for ${id}.`)));
+      }
+      target.onchange = select;
+      controls.append(field("Docker container", target), actions);
+      select();
+    }
+  }
+
   function render(out, { api, el, text, box, btn, dirty, refresh }) {
     const componentCard = box("card settings-guided");
     const applicationCard = box("card settings-guided");
@@ -90,6 +189,7 @@ window.ManagerSettingsGuided = (() => {
     applicationCard.append(applicationHeading, text("Bind an existing application's URL to its registered resource. Use an address reachable from your browser, especially when connecting remotely. The application keeps its own sign-in and settings."), machineLabel, bindingLabel, nameLabel, urlLabel, addApp, applicationStatus);
     out.append(componentCard, applicationCard);
     api("settings").then(names => {
+      dockerSettings(out, { api, el, text, box, btn, dirty, refresh }, names);
       for (const item of names.filter(name => name.startsWith("node:"))) node.add(new Option(item.slice(5), item));
       if (node.options.length === 1) machine.value = node.value.slice(5);
       if (!node.options.length) { addResource.disabled = true; componentStatus.textContent = "No local machine policy is available for guided registration."; }

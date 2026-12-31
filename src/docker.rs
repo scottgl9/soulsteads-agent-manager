@@ -1,5 +1,6 @@
 //! Owner-enrolled Docker Engine observations and exact lifecycle controls.
 mod engine;
+pub(crate) mod settings;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};

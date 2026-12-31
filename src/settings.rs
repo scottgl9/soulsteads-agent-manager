@@ -68,7 +68,7 @@ pub(crate) fn read_private(path: &Path) -> Result<String> {
 fn revision(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
-fn target(paths: &ManagerPaths, name: &str) -> Result<PathBuf> {
+pub(crate) fn target(paths: &ManagerPaths, name: &str) -> Result<PathBuf> {
     if name == "fleet" {
         return Ok(paths.config().join("fleet.toml"));
     }
@@ -113,6 +113,17 @@ pub(crate) fn save(
     text: &str,
     console: &url::Url,
 ) -> Result<()> {
+    save_at(paths, name, expected, text, console, None)
+}
+
+pub(crate) fn save_at(
+    paths: &ManagerPaths,
+    name: &str,
+    expected: &str,
+    text: &str,
+    console: &url::Url,
+    reviewed_path: Option<&Path>,
+) -> Result<()> {
     owner::private_root(paths.state())?;
     ensure!(text.len() as u64 <= MAX, "settings file is too large");
     // Serialize with web machine enrollment and with other settings writers.
@@ -140,6 +151,10 @@ pub(crate) fn save(
         },
     )?;
     let path = target(paths, name)?;
+    ensure!(
+        reviewed_path.is_none_or(|reviewed| reviewed == path),
+        "machine policy location changed; reload the inventory"
+    );
     ensure!(
         revision(&read_private(&path)?) == expected,
         "settings changed since they were loaded; reload before saving"
