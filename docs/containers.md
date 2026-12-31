@@ -14,6 +14,17 @@ immediate check. Discovery never grants control over a new ID.
 
 Manager shows up to the latest 200 containers per machine and reports incomplete results. Last known readings are read only.
 
+## Grant local access in the browser
+
+1. Sign in as an owner and open **Settings → Local Docker access**. Choose the machine and click **Load Docker settings**.
+2. Select the trusted local socket. Use the socket under your user ID for rootless Docker. A rootful socket is privileged. Confirm **Enable observation**. Look for a ready engine and refresh **Containers**. Newly discovered containers start read-only.
+3. Return to **Local Docker access** and load the machine. Choose the container, check its full ID and select only the actions you want to grant. **Save container access** replaces that ID’s action list after confirmation. The server checks that Docker still reports the same ID.
+4. Refresh **Containers** and inspect the container. Only actions valid for its current state appear. A grant never starts or stops a container by itself.
+
+To remove a grant, select its ID and confirm **Revoke container access**. A missing ID stays available for revocation. Remove all grants before disabling observation or changing engines. If the policy changes in another window, reload and review it again.
+
+The form applies to local policies only. Use **Settings → Advanced** for custom local socket paths or inline TOML tables. For an SSH machine, the owner can use a Manager running on that machine with its local policy, or follow the steps below.
+
 ## Enroll one engine on an existing machine
 
 Use a Containers-capable Manager locally and on each enrolled SSH node. An SSH node uses the installed executable in the [existing restricted command and pinned SSH connection](operations.md#additional-machines). On the owning machine, choose one trusted Unix socket serving Docker Engine API 1.44, supported by Docker Engine 25 and later releases whose API range includes 1.44. The helper account needs permission to connect. Access to a rootful Docker socket is privileged. The Manager grants below govern what the helper exposes through the console.

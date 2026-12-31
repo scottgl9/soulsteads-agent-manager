@@ -1,6 +1,7 @@
 mod app_login;
 mod containers;
 mod desktop;
+mod docker_settings;
 mod hermes_skillstore_plugin;
 mod product_config;
 mod product_storage;
@@ -2079,6 +2080,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         )
         .route("/api/settings/port/{port}", get(settings_port_plan))
         .route("/api/settings/component", post(settings_component))
+        .route(
+            "/api/settings/docker/{node}",
+            post(docker_settings::configure),
+        )
         .route("/api/settings/application", post(settings_application))
         .route("/api/settings/{name}", get(settings_get))
         .route("/api/remote-install-audit", get(remote_install_audit))

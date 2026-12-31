@@ -230,6 +230,7 @@ actions = ["start"]`),
       );
       plan.append(
         element("h2", "Choose the Docker engine"),
+        element("p", "On this Manager host, open Settings → Local Docker access to enable observation and review container grants. For SSH hosts or custom socket paths, use the host-owner steps below."),
         element("p", "Use a trusted Docker Unix socket that supports Engine API 1.44. Its permissions must allow the account running the installed helper to connect. Rootful Docker socket access is privileged. For an SSH machine, use the executable, Unix account and policy path from its restricted command."),
         element("h2", "Stage read-only observation"),
         element("p", "Work on the owning machine as the helper’s Unix account. Make a staging copy next to the installed node policy and preserve its existing entries. Use mode 0600 for the file and mode 0700 for its parent directory. The helper account must own both."),
