@@ -2239,11 +2239,13 @@
           target: {host: host.value.trim(), user: user.value, port: Number(port.value), host_key: algorithm + " " + key},
         });
         if (!modal.open || session !== signedIn) return;
-        status.textContent = `${result.hostname} is saved. Restart Agent Manager to load it, then open the machine and choose Open Vault to approve its SSH private key. Manager has not contacted the machine.`;
+        status.textContent = `${result.hostname} is saved. Open Vault to review its SSH binding. Manager will not contact this machine until you approve the binding.`;
         status.tabIndex = -1;
         status.focus();
         for (const input of editor.querySelectorAll("input")) input.disabled = true;
         save.hidden = true;
+        vaultButton.hidden = false;
+        void refresh();
       } catch (error) {
         if (!modal.open || session !== signedIn) return;
         if (error.message === "401") {
@@ -2256,7 +2258,7 @@
           "404": "This is a Manager build without machine enrollment support.",
           "409": "This machine ID or SSH destination is already registered, or the fleet is full.",
           "423": "Vault locked before the machine was saved. Unlock it and try again.",
-        })[error.message] || "The save could not be confirmed. Check the machine list after restarting Manager before trying again.";
+        })[error.message] || "The save could not be confirmed. Refresh the machine list before trying again.";
         save.disabled = false;
         vaultButton.hidden = Boolean(activeVaultSession());
       } finally {

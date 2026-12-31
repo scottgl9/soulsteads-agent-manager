@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-pub(super) fn routes() -> Router<App> {
+pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route("/api/containers", get(inventory))
         .route("/api/containers/{node}", axum::routing::post(act))

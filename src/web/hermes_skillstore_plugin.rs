@@ -38,7 +38,7 @@ struct PreviewReply {
     review: Option<Uuid>,
 }
 
-pub(super) fn routes() -> Router<App> {
+pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route(
             "/api/hermes-skillstore-plugin/{node}/{root}/{profile}",

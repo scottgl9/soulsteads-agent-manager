@@ -28,6 +28,7 @@ use tokio::{
     time::timeout,
 };
 
+pub(crate) const MAX_MACHINES: usize = 64;
 const SSH_CONNECT_TIMEOUT_SECS: u64 = 5;
 
 fn rpc_timeout(inventory: bool) -> Duration {
@@ -39,14 +40,14 @@ fn rpc_timeout(inventory: bool) -> Duration {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fleet {
     pub machine: Vec<Machine>,
     #[serde(default)]
     pub app: Vec<Integration>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Machine {
     pub id: String,
@@ -231,7 +232,7 @@ impl Fleet {
 
     pub(crate) fn add_enrollment(&mut self, entry: &crate::enrollment::Enrollment) -> Result<()> {
         entry.validate()?;
-        ensure!(self.machine.len() < 64, "too many machines");
+        ensure!(self.machine.len() < MAX_MACHINES, "too many machines");
         let host = SshTarget::canonical_host(&entry.target.host);
         ensure!(
             self.machine.iter().all(|machine| machine.id != entry.id
@@ -256,7 +257,7 @@ impl Fleet {
     fn validate(&self) -> Result<()> {
         let mut seen = HashSet::new();
         ensure!(
-            (1..=64).contains(&self.machine.len()),
+            (1..=MAX_MACHINES).contains(&self.machine.len()),
             "expected 1–64 machines"
         );
         for m in &self.machine {
@@ -756,7 +757,7 @@ pub(crate) fn valid_revision(revision: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-#[derive(Deserialize, serde::Serialize)]
+#[derive(Clone, Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Integration {
     pub node: String,

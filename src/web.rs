@@ -36,9 +36,44 @@ use subtle::ConstantTimeEq;
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet};
 use url::{Position, Url};
 
+// Each request keeps one fleet snapshot, even across awaits. Enrollment only
+// appends machines, so existing indexes and per-machine limits stay stable.
 struct Manager {
+    fleet: Arc<Fleet>,
+    shared: Arc<Shared>,
+}
+
+impl std::ops::Deref for Manager {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+
+#[derive(Clone)]
+struct Server(Arc<Shared>);
+
+impl axum::extract::FromRef<Server> for App {
+    fn from_ref(server: &Server) -> Self {
+        let shared = server.0.clone();
+        let fleet = shared.fleet_snapshot();
+        Arc::new(Manager { fleet, shared })
+    }
+}
+
+impl Shared {
+    fn fleet_snapshot(&self) -> Arc<Fleet> {
+        self.current_fleet
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+struct Shared {
     paths: ManagerPaths,
-    fleet: Fleet,
+    current_fleet: std::sync::Mutex<Arc<Fleet>>,
     host: String,
     origin: String,
     auth: String,
@@ -1791,7 +1826,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     };
     check_origins(&fleet, &console)?;
     let host = console_host(&console);
-    let app = Arc::new(Manager {
+    let app = Arc::new(Shared {
         csp: app_login::csp(&fleet, direct_console)?,
         direct_console,
         #[cfg(feature = "vault")]
@@ -1799,12 +1834,14 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         journal: std::sync::Mutex::new(crate::journal::Journal::open(paths.state())?),
         storage: std::sync::Mutex::new(StorageStore::new(paths.state())),
         storage_checks: Semaphore::new(8),
-        storage_nodes: fleet.machine.iter().map(|_| Semaphore::new(1)).collect(),
+        storage_nodes: (0..crate::transport::MAX_MACHINES)
+            .map(|_| Semaphore::new(1))
+            .collect(),
         vault: Vault::configured(&paths)?,
         #[cfg(feature = "vault")]
         vault_edits: Arc::new(Semaphore::new(1)),
         paths,
-        fleet,
+        current_fleet: std::sync::Mutex::new(Arc::new(fleet)),
         host: host.to_owned(),
         origin: console.origin().ascii_serialization(),
         auth: format!("Bearer {key}"),
@@ -2140,8 +2177,8 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .merge(skillstore_backup::routes())
         .merge(hermes_skillstore_plugin::routes())
         .layer(DefaultBodyLimit::max(4096))
-        .layer(middleware::from_fn_with_state(app.clone(), gate))
-        .with_state(app);
+        .layer(middleware::from_fn_with_state(Server(app.clone()), gate))
+        .with_state(Server(app));
     println!("http://{host}");
     axum::serve(listener, router).await?;
     Ok(())
@@ -2171,7 +2208,16 @@ async fn enroll_machine(
         if !app.vault.session_active(token) {
             return Err(Code::LOCKED);
         }
-        crate::enrollment::save(&app.paths, entry).map_err(storage_error)
+        // Rebase on the latest snapshot under the Vault edit permit. Publish
+        // only this reviewed entry, never unrelated edits to fleet.toml.
+        let mut next = app.fleet_snapshot();
+        if Arc::make_mut(&mut next).add_enrollment(&entry).is_err()
+            || !crate::enrollment::save(&app.paths, entry).map_err(storage_error)?
+        {
+            return Ok(false);
+        }
+        *app.current_fleet.lock().unwrap_or_else(|e| e.into_inner()) = next;
+        Ok(true)
     })
     .await
     .map_err(storage_error)??;
@@ -2181,7 +2227,7 @@ async fn enroll_machine(
     Ok((
         Code::CREATED,
         Json(json!({
-            "id": id, "hostname": host, "status": "restart_required"
+            "id": id, "hostname": host, "status": "saved"
         })),
     ))
 }
