@@ -158,6 +158,7 @@ jobs:
           export NODE_PATH="$RUNNER_TEMP/manager-browser/node_modules"
           export CHROMIUM="$(command -v google-chrome || command -v chromium)"
           MANAGER_BIN=target/debug/soulsteads-agent-manager node tests/owner-browser.cjs
+          MANAGER_BIN=target/debug/soulsteads-agent-manager node tests/tailnet.cjs
           python3 -B tests/local-registration-browser.py target/debug/soulsteads-agent-manager
       - name: Verify first-run Overview and Setup registration in Chromium
         if: runner.os == 'Linux' && runner.arch == 'X64'

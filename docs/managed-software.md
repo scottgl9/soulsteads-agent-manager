@@ -366,11 +366,10 @@ applications; full setup remains follow-up work.
 
 The Manager console and the forced-command node helper must both support
 `workboard_ssh_install`. First confirm the host has working SSH inventory and
-strict host-key checking. If using an existing Tailscale or Headscale network,
-point the SSH enrollment at the host's reachable tailnet address or DNS name
-and pin that SSH host key. Manager does not join machines to the network or
-change tailnet ACLs. The same application grant is required on LAN and tailnet
-connections.
+strict host-key checking. For [Tailscale or Headscale](tailnet.md), join
+the Manager host and select **Machines → Tailnet → Use for SSH** beside the
+peer. Verify and pin its SSH host key independently. Enroll the remote host
+on the network separately. Tailnet ACLs and the application grant still apply.
 
 On the **SSH host**, stage the official Workboard v0.5.0 Linux archive for the
 host's architecture and create an owner-only installation parent. Validate the

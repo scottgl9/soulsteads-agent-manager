@@ -86,6 +86,11 @@ without starting a service. Release selection trusts the official publisher’s
 HTTPS release and its published checksums, not an immutable hash stored in
 this script; failed verification never falls back to a source build.
 
+To allow sign-in from your [Tailscale or Headscale network](tailnet.md),
+choose the optional tailnet prompt or use `--bind-tailnet` with a saved
+installer. Add `--tailnet-hostname NAME` to request a device name. Loopback
+remains available and setup must be completed locally.
+
 ### What gets started
 
 - **Linux:** requires a running systemd user manager. Installs `soulsteads-agent-manager.service` under `${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user`. The installer checks that this directory is in the running user manager’s unit search path before writing files. If that check fails, make sure your shell and the user manager agree on `XDG_CONFIG_HOME`. After writing the unit, the installer refuses to enable or start it if systemd reports any drop-ins or cannot confirm that none apply. It leaves the unit, state and overrides intact for review. On success the service starts now and when the user manager starts. The installer does not enable lingering.

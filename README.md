@@ -31,6 +31,7 @@ In **Overview**, inspect a missing Model Router path. Then open **Agents** and s
 
 - **Find an agent’s dependencies.** See its registered machines, services and configuration resources together.
 - **Plan a service restart.** Check the agents that share a gateway and use only controls you have permission to operate.
+- **Connect over a tailnet.** [Register a hostname with Tailscale or Headscale](docs/tailnet.md), choose a peer for SSH or allow private access to Manager.
 - **Start small.** Enroll one machine in read-only mode, then add other machines or authorized controls when needed.
 
 ### Before you restart a shared gateway

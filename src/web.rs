@@ -75,6 +75,7 @@ impl Shared {
 }
 
 struct Shared {
+    tailnet: crate::tailnet::Listeners,
     factors: Engine,
     team: Option<crate::identity::Service>,
     paths: ManagerPaths,
@@ -1422,10 +1423,76 @@ fn legacy_bearer(app: &App, headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| bool::from(app.auth.as_bytes().ct_eq(v.as_bytes())))
 }
 
+async fn tailnet(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    remote: Option<Extension<crate::tailnet::Remote>>,
+    Json(action): Json<crate::tailnet::Action>,
+) -> Result<Json<Value>, Code> {
+    let token = native_owner(&app, &headers)?;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let write = !matches!(action, crate::tailnet::Action::Status);
+    if write && remote.is_some() {
+        return Err(Code::FORBIDDEN);
+    }
+    let recent = recent_owner(&app, &headers);
+    if write {
+        recent?;
+    }
+    let interactive = remote.is_none() && recent.is_ok();
+    let result = crate::tailnet::perform(app.paths.state(), action, interactive).await;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let mut response = match result {
+        Ok(reply) => reply,
+        Err(error) => return Ok(Json(json!({"error":error.to_string()}))),
+    };
+    response["listeners"] = json!(app.tailnet.urls());
+    response["can_manage"] = json!(remote.is_none());
+    response["can_bind"] = json!(remote.is_none() && app.direct_console);
+    Ok(Json(response))
+}
+
 async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let h = req.headers();
-    let same_origin = h.get("origin").is_some_and(|v| v == app.origin.as_str());
     let path = req.uri().path();
+    let remote = req.extensions().get::<crate::tailnet::Remote>();
+    let remote_origin = if let Some(tailnet) = remote {
+        let Some(origin) = h
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| tailnet.origin(h))
+        else {
+            return Code::FORBIDDEN.into_response();
+        };
+        let Some(axum::extract::ConnectInfo(peer)) = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .copied()
+        else {
+            return Code::FORBIDDEN.into_response();
+        };
+        if h.contains_key("x-soulsteads-desktop")
+            || legacy_bearer(&app, h)
+            || matches!(
+                path,
+                "/api/owner/setup" | "/api/owner/legacy-login" | crate::local_registration::PATH
+            )
+            || !matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Account))
+            || !tailnet.permits(app.paths.state(), peer).await
+        {
+            return Code::FORBIDDEN.into_response();
+        }
+        Some(origin)
+    } else {
+        None
+    };
+    let same_origin = h
+        .get("origin")
+        .is_some_and(|v| v == remote_origin.as_deref().unwrap_or(&app.origin));
     let ui_entry = path == "/";
     // The team plane never accepts an owner or Vault session.
     let team_request = app.team.is_some()
@@ -1491,7 +1558,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let mut res = if desktop.is_err()
         || (path == crate::local_registration::PATH && !local_open)
         || (!local_open
-            && (h.get("host").is_none_or(|v| v != app.host.as_str())
+            && ((remote.is_none() && h.get("host").is_none_or(|v| v != app.host.as_str()))
                 || ((h.contains_key("origin") || protected_write) && !same_origin)))
     {
         Code::FORBIDDEN.into_response()
@@ -2014,6 +2081,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         Router::new()
     };
     let app = Arc::new(Shared {
+        tailnet: Default::default(),
         factors: Engine::new(paths.state(), &console),
         team,
         csp: app_login::csp(&fleet, direct_console)?,
@@ -2094,6 +2162,25 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner/logout", post(owner_logout))
         .layer(DefaultBodyLimit::max(4096));
     let router = Router::new()
+        .route(
+            "/request-id.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/request-id.js"),
+                )
+            }),
+        )
+        .route("/api/tailnet", post(tailnet))
+        .route(
+            "/tailnet.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/tailnet.js"),
+                )
+            }),
+        )
         .route(
             "/factors.js",
             get(|| async {
@@ -2398,7 +2485,12 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .merge(hermes_skillstore_plugin::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(Server(app.clone()), gate))
-        .with_state(Server(app));
+        .with_state(Server(app.clone()));
+    if direct_console {
+        app.tailnet
+            .watch(app.paths.state().to_owned(), actual_port, router.clone());
+    }
+
     println!("http://{host}");
     axum::serve(listener, router).await?;
     Ok(())

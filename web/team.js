@@ -90,7 +90,7 @@
           controls();
           detail.replaceChildren();
           try {
-            const result = await send({op:"control", action, binding, revision:info.revision, ticket:crypto.randomUUID()});
+            const result = await send({op:"control", action, binding, revision:info.revision, ticket:window.managerRequestId()});
             status.textContent = "Action " + result.outcome + ". Check status before another change.";
           } catch {
             status.textContent = "Outcome unconfirmed. Check status before retrying.";

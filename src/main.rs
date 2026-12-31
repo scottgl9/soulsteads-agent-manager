@@ -91,6 +91,7 @@ mod remote_audit;
 mod settings;
 mod skillstore_backup;
 mod skillstore_install;
+mod tailnet;
 mod transport;
 mod vault;
 mod web;
@@ -108,6 +109,8 @@ struct Cli {
 enum Command {
     /// Manage accounts and roles for an opt-in team installation.
     Team(identity::Args),
+    /// Manage the local Tailscale client for Tailscale or Headscale.
+    Tailnet(tailnet::Args),
     /// Inspect or replace required sign-in verification for the owner, roles and managed products.
     MfaPolicy(identity::mfa_policy::Args),
     /// Show owner factor counts or recover access from the private Manager host.
@@ -348,7 +351,7 @@ enum Command {
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
         port: u16,
     },
-    /// Start a loopback-only management console for this private directory.
+    /// Start the loopback console and any explicitly enabled tailnet listener.
     Serve {
         root: PathBuf,
         #[arg(long, default_value_t = 7810)]
@@ -405,6 +408,7 @@ enum RemoteInstallCommand {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Team(args) => identity::run(args).await?,
+        Command::Tailnet(args) => tailnet::run(args).await?,
         Command::MfaPolicy(args) => identity::mfa_policy::run(args).await?,
         Command::OwnerFactors { root, reset } => owner::owner_factors(&root, reset)?,
         Command::App { port, open_setup } => {

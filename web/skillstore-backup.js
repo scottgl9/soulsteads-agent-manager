@@ -389,7 +389,7 @@ window.ManagerSkillstoreBackup = (() => {
         // Reserve the one deliberate attempt before the first asynchronous step.
         let newId;
         try {
-          newId = globalThis.crypto.randomUUID();
+          newId = window.managerRequestId();
         } catch {
           modal.close();
           say("This browser cannot create a private backup receipt. Reopen Manager using a secure connection.", true);

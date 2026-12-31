@@ -370,6 +370,14 @@ confirm_service() (
   esac
 )
 
+offer_tailnet_binding() (
+  local reply
+  { exec 3<>/dev/tty; } 2>/dev/null || return 1
+  printf '%s [y/N] ' 'Allow peers to reach Manager sign-in on the local tailnet address after owner setup?' >&3
+  IFS= read -r reply <&3 || return 1
+  [[ $reply == [yY] || $reply == [yY][eE][sS] ]]
+)
+
 install_manager() (
     set -euo pipefail
     umask 077
@@ -378,7 +386,7 @@ install_manager() (
     usage() {
         cat <<'HELP'
 Usage: bash install.sh --cli-only [--version vX.Y.Z | --source] [--dry-run]
-       bash install.sh [--prepare] [--reuse-state] [--require-setup-code] [--port PORT] [--release | --version vX.Y.Z | --source | --binary /absolute/path/to/soulsteads-agent-manager]
+       bash install.sh [--prepare] [--bind-tailnet [--tailnet-hostname NAME|auto]] [--reuse-state] [--require-setup-code] [--port PORT] [--release | --version vX.Y.Z | --source | --binary /absolute/path/to/soulsteads-agent-manager]
 
 Install the latest stable official release or select an exact numeric published
 tag with --version. An incomplete explicit prerelease requires jq.
@@ -391,6 +399,9 @@ Create private configuration in ~/.soulsteads/manager and install commands under
 ~/.soulsteads/bin. A fresh interactive install offers a systemd or LaunchAgent user
 service. Without a terminal or service manager, print the startup command. The
 service listens on 127.0.0.1:7810 by default.
+Use --bind-tailnet for an additional listener after local owner setup.
+Requires a local tailscaled daemon. New devices get a unique name on join.
+--tailnet-hostname NAME or auto also renames an existing device, even with --prepare.
 Use --prepare to print a foreground startup command without registering or
 starting a service.
 Use --require-setup-code on a new install with a build that supports
@@ -414,6 +425,8 @@ HELP
     if (( $# == 0 )); then offer_service=1; fi
     require_setup_code=0
     reuse_state=0
+    bind_tailnet=0
+    tailnet_args=()
     while (( $# )); do
         case $1 in
             -h|--help) usage; exit 0 ;;
@@ -429,11 +442,19 @@ HELP
                 [[ $force_release == 0 && -z $requested_version && $source_mode == 0 ]] || fail 'Choose one release or source selection.'
                 source_mode=1; shift ;;
             --prepare) prepare=1; shift ;;
+            --bind-tailnet)
+                [[ $bind_tailnet == 0 ]] || fail 'Specify --bind-tailnet once.'
+                bind_tailnet=1; shift ;;
+            --tailnet-hostname)
+                [[ $# -ge 2 && ${#tailnet_args[@]} == 0 && $2 =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$ ]] ||
+                    fail 'Use --tailnet-hostname once with one DNS label or auto.'
+                tailnet_args=(--hostname "$2"); shift 2 ;;
             --require-setup-code) require_setup_code=1; shift ;;
             --reuse-state) reuse_state=1; shift ;;
             *) fail "Unknown argument: $1" ;;
         esac
     done
+    [[ ${#tailnet_args[@]} == 0 || $bind_tailnet == 1 ]] || fail '--tailnet-hostname requires --bind-tailnet.'
     [[ -z $binary || ( $force_release == 0 && -z $requested_version && $source_mode == 0 ) ]] || fail 'Choose a release or --binary.'
     [[ $reuse_state == 0 || $require_setup_code == 0 ]] ||
         fail '--require-setup-code is for new installations. --reuse-state preserves the existing sign-in method.'
@@ -589,6 +610,16 @@ HELP
         fi
     fi
 
+    if [[ $offer_service == 1 && -S ${SOULSTEADS_TAILSCALE_SOCKET:-/var/run/tailscale/tailscaled.sock} ]] &&
+        "$binary" tailnet --help >/dev/null 2>&1 && offer_tailnet_binding; then
+        bind_tailnet=1
+    fi
+    if [[ $bind_tailnet == 1 ]]; then
+        "$binary" tailnet --help >/dev/null 2>&1 || fail 'This Manager build does not support --bind-tailnet.'
+        "$binary" tailnet "$state" check ${tailnet_args[@]+"${tailnet_args[@]}"} >/dev/null ||
+            fail 'Tailnet preflight failed. Check the local Tailscale client and device name.'
+    fi
+
     # Permit a prior identical CLI-only install, never replace a different file.
     check_dir "$suite"
     check_dir "$bin"
@@ -637,6 +668,10 @@ HELP
     fi
     verify_exe
     printf '%s\n' '{"op":"inventory","node":"local"}' | "$exe" node "$state/node.toml" >/dev/null
+    if [[ $bind_tailnet == 1 ]]; then
+        "$exe" tailnet "$state" bind ${tailnet_args[@]+"${tailnet_args[@]}"} >/dev/null
+        printf '%s\n' 'Tailnet binding requested. After local owner setup, open Machines > Tailnet to join or check the assigned name and URL.'
+    fi
     url=http://127.0.0.1:$port
     print_sign_in() {
         local help modes

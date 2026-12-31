@@ -418,6 +418,7 @@
     $(id)?.focus();
   }
   function logout(message = "") {
+    $("tailnet")?.close();
     $("signout-problem").hidden = true;
     productSettingsCleanup?.(); productSettingsCleanup = null;
     softwareAuditPanel = null;
@@ -1023,7 +1024,7 @@
       return;
     }
     intent = {
-      ticket: crypto.randomUUID(),
+      ticket: window.managerRequestId(),
       node: m.id,
       id: r.id,
       revision: r.revision,
@@ -1525,7 +1526,7 @@
             ? "Confirm replacing only the pinned Skillstore executable on " + node + "."
             : "Confirm creation of the pinned executable, private registry and inactive user service definition on " + node + "."));
           controls.append(btn(upgrading ? "Confirm upgrade" : "Confirm installation", () => {
-            if (current()) operation("confirm", "", { revision: result.revision, ticket: crypto.randomUUID() });
+            if (current()) operation("confirm", "", { revision: result.revision, ticket: window.managerRequestId() });
           }, "primary"));
         } else controls.append(btn(result.replaces_sha256 ? "Preview upgrade" : "Preview installation", () => operation("preview", "/preview")));
       }
@@ -2126,7 +2127,10 @@
     const machine = fleet.find((entry) => entry.id === id);
     return machine ? machineLabel(machine) : id;
   }
-  function openMachineEnrollment() {
+  function openTailnet() {
+    window.ManagerTailnet.open(api, openMachineEnrollment, () => session);
+  }
+  function openMachineEnrollment(peer) {
     const opener = document.activeElement;
     const modal = el("dialog", undefined, "card");
     const title = el("h2", "Add machine");
@@ -2156,6 +2160,11 @@
       })()), editor);
     const host = field("Hostname or IP address", "host", "text", 253);
     const id = field("Machine ID (must match the remote helper)", "id", "text", 64);
+    if (typeof peer?.ip === "string") {
+      host.value = peer.ip;
+      if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(peer.name)) id.value = peer.name;
+      editor.append(text("Selected tailnet peer " + (peer.dns || peer.name) + ". Verify its SSH key independently."));
+    }
     const hostGuide = el("details", null, "machine-host-guide");
     const helperLabel = el("label", "Remote helper executable");
     const helperPath = el("input");
@@ -3112,6 +3121,7 @@
       $("scope").textContent = "Configuration";
       out.dataset.settingsActive = tab;
       settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: message => logout(message || "Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
+      out.append(box("row", btn("Tailnet", openTailnet)));
       return;
     }
     if (tab === "Setup") {
@@ -3162,7 +3172,9 @@
       }
       return;
     }
-    if (tab === "Machines") out.append(btn("Add machine", openMachineEnrollment, "primary"));
+    if (tab === "Machines") out.append(box("row",
+      btn("Add machine", () => openMachineEnrollment(), "primary"),
+      btn("Tailnet", openTailnet)));
     const source = { Applications: "apps", Activity: "history" }[tab] || "fleet";
     if (!available[source]) {
       out.append(text(loading.has(source) ? `Checking ${sources[source]}…` : {
