@@ -262,6 +262,13 @@ class Provider:
                    "Tool attempts": counts["attempts"], "Tools OK": counts["ok"],
                    "Skipped live journals": stats["coverage"]["skipped_live"],
                    **select(stats["usage"], "requests", "prompt_tokens", "completion_tokens", "unknown_requests")}
+        metrics["Tools OK / attempts"] = (f"{counts['ok'] / counts['attempts']:.1%}"
+                                           if counts["attempts"] else "Unknown")
+        waits = stats.get("approval_waits")
+        if waits is not None:
+            metrics["Measured waits / recorded"] = f"{waits['measured']} / {waits['requests']}"
+            metrics["Measured approval wait (ms)"] = waits["total_ms"] if waits["measured"] else "Unknown"
+            metrics["Longest wait (ms)"] = waits["longest_ms"] if waits["measured"] else "Unknown"
         work = work or []
         seen = {w["session_id"] for w in work}
         rows = []
