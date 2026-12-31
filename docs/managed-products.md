@@ -51,7 +51,9 @@ Start the product and confirm that it creates `manager-auth.required`. Select **
 
 Product grants last at most 15 minutes. A new approval can use the existing Manager session. Flows and product sessions are held in memory. A restart requires a fresh handoff. Use a single product process for each registration. Protect the state directory as a unit. A missing profile after cutover fails startup when the marker remains. Replacing or deleting the whole directory also removes this protection. Preserve the marker independently of a rotated secret mount.
 
-To remove access, revoke the app grant in Manager and remove the local mapping. Review the local role before reassigning it. Restart the product after editing the profile. During a Manager or database outage restore connectivity and retry. To deliberately return to local sign-in, stop the product, revoke its application grants, remove the registration and restart Manager. Verify local credentials, rotate recovery secrets and invalidate previous local sessions. Remove the profile and marker together under host administration, clear managed-only settings, restore the intended local login configuration and test privately before reopening ingress.
+To end all active sessions for one person, use [Sign out everywhere](team-access.md#revoke-and-review) in Manager. The person keeps their assignments and can sign in again. To remove access to one application, revoke its app grant in Manager and remove the local mapping. Review the local role before reassigning it. Restart the product after editing the profile.
+
+During a Manager or database outage restore connectivity and retry. To deliberately return to local sign-in, stop the product, revoke its application grants, remove the registration and restart Manager. Verify local credentials, rotate recovery secrets and invalidate previous local sessions. Remove the profile and marker together under host administration, clear managed-only settings, restore the intended local login configuration and test privately before reopening ingress.
 
 ## Other Soulsteads components
 
@@ -65,6 +67,6 @@ Use sibling source checkouts, the locked debug builds of the products above and 
 node tests/managed-lineup.cjs "$TEST_PROFILE"
 ```
 
-The default run signs in with a PostgreSQL-backed password. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
+The default run signs in with a PostgreSQL-backed password and checks the team member's own logout. Add `--owner-signout` to have the owner sign the member out from another browser context and verify revocation across all dashboards. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
 
 The run creates test accounts and application grants and initializes Forge data. Discard both test databases afterwards. The browser uses a disposable certificate. Product backchannels validate it. The script tests local-login denial, mapped privileges, product logout and renewed consent, outages, global logout and loss of a required profile. For a smaller run, use `--board-only` or `--consoles=gateway,router,python,native` to select the additional dashboards. Run the [Manager API checks](team-access.md) separately against a fresh schema. Live Google and domain-controller checks require dedicated provider test accounts.

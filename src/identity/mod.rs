@@ -75,6 +75,12 @@ enum Command {
     },
     /// Remove a role assignment by its immutable binding ID.
     Revoke { binding: Uuid },
+    /// Replace a local service role, rotating the binding ID and ending all sessions.
+    SetRole {
+        binding: Uuid,
+        #[arg(value_parser = service_role, value_name = "viewer|auditor|operator")]
+        role: Role,
+    },
     /// Create a password or explicitly mapped OpenLDAP, AD or Google account, initially without grants.
     Create {
         username: String,
@@ -103,6 +109,13 @@ enum Command {
     List,
     /// Show the last 100 access events.
     Audit,
+}
+
+fn service_role(input: &str) -> std::result::Result<Role, String> {
+    match <Role as clap::ValueEnum>::from_str(input, false)? {
+        Role::Member => Err("Member is only valid for an application grant".into()),
+        role => Ok(role),
+    }
 }
 
 fn new_password(stdin: bool) -> Result<String> {
@@ -149,11 +162,16 @@ async fn event(
 }
 
 async fn invalidate(tx: &Transaction<'_>, id: &str) -> Result<()> {
-    tx.execute(
-        "UPDATE accounts SET revision=revision+1 WHERE id=$1",
-        &[&id],
-    )
-    .await?;
+    if tx
+        .execute(
+            "UPDATE accounts SET revision=revision+1 WHERE id=$1",
+            &[&id],
+        )
+        .await?
+        != 1
+    {
+        return Err(Error::Conflict);
+    }
     tx.execute("DELETE FROM sessions WHERE account=$1", &[&id])
         .await?;
     Ok(())
@@ -326,12 +344,18 @@ async fn execute(args: Args) -> Result<()> {
     }
     cfg.check_store(&client).await?;
     match args.command {
-        Command::Access | Command::Grant { .. } | Command::Revoke { .. } => {
+        Command::Access
+        | Command::Grant { .. }
+        | Command::Revoke { .. }
+        | Command::SetRole { .. } => {
             let fleet = crate::transport::Fleet::load(&crate::paths::ManagerPaths::user(&root))
                 .map_err(|_| Error::Invalid)?;
             let service = Service::new(cfg)?;
-            let reply = match args.command {
-                Command::Access => service.list(&fleet).await?,
+            let change = match args.command {
+                Command::Access => {
+                    println!("{}", service.list(&fleet).await?);
+                    return Ok(());
+                }
                 Command::Grant {
                     account,
                     team,
@@ -339,24 +363,19 @@ async fn execute(args: Args) -> Result<()> {
                     scope,
                 } => {
                     let policy = service.policy(&fleet, &scope, role)?;
-                    service
-                        .change(
-                            &fleet,
-                            Change::Grant {
-                                account,
-                                team,
-                                role,
-                                scope,
-                                policy,
-                            },
-                        )
-                        .await?
+                    Change::Grant {
+                        account,
+                        team,
+                        role,
+                        scope,
+                        policy,
+                    }
                 }
-                Command::Revoke { binding } => {
-                    service.change(&fleet, Change::Revoke { binding }).await?
-                }
+                Command::Revoke { binding } => Change::Revoke { binding },
+                Command::SetRole { binding, role } => Change::SetRole { binding, role },
                 _ => unreachable!(),
             };
+            let reply = service.change(&fleet, change, "manager-host").await?;
             println!("{reply}");
             Ok(())
         }

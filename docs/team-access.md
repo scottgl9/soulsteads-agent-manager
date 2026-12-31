@@ -79,10 +79,14 @@ For CLI administration, use the account ID from `list` and the scope from `acces
 soulsteads-agent-manager team "$ROOT" access
 soulsteads-agent-manager team "$ROOT" grant "$ACCOUNT_ID" engineering viewer local/console
 soulsteads-agent-manager team "$ROOT" access
-soulsteads-agent-manager team "$ROOT" revoke "$BINDING_ID"
+soulsteads-agent-manager team "$ROOT" set-role "$BINDING_ID" auditor
+soulsteads-agent-manager team "$ROOT" access
+soulsteads-agent-manager team "$ROOT" revoke "$NEW_BINDING_ID"
 ```
 
-Open **Team sign-in** on the Manager sign-in page, or visit `/team` in a browser. Sign in as the teammate, confirm only the intended assignments appear, and select **Check status**. To change a role, revoke its binding and grant the new role. Each edit ends the affected user's sessions. An already dispatched action can still finish. Check its outcome before considering another action.
+To change a local service role, choose the new role beside the assignment in **Settings → Team access**, then select **Change role**. Manager checks the current host policy and replaces the role in one transaction. The account, team and service stay the same. Use the new binding ID from `access` for further edits. If another owner action already changed the assignment, refresh before retrying. For an assignment marked **Needs review**, inspect the new host policy before revoking and granting access again. Application assignments only support **Member**.
+
+Each edit ends the affected user's sessions. An already dispatched action can still finish. Check its outcome before considering another action. To confirm the new role, have the teammate sign in at `/team`, check the assignments and select **Check status**.
 
 ## Use OpenLDAP
 
@@ -105,7 +109,9 @@ Restart after changing the profile, then grant a role. Manager binds as the user
 
 ## Revoke and review
 
-The owner can disable an account under **Accounts and sign-in access**. Re-enabling restores its remaining grants. Use the CLI for password resets and forced sign-out.
+Under **Settings → Team access → Accounts and sign-in access**, the owner can see how many Manager sessions each enabled account has. The count excludes product sessions. Select **Refresh access** to update it.
+
+Select **Sign out everywhere** to end all Manager sessions for one account, cancel pending product codes and invalidate issued product tokens. Connected products check access on their next protected request. The person can sign in again with the same roles. To prevent sign-in, select **Disable**. Re-enabling restores any remaining grants. Use the CLI for password resets.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" disable alex
@@ -117,7 +123,9 @@ soulsteads-agent-manager team "$ROOT" audit
 
 Sessions expire after one hour and are limited to eight per account. Manager rechecks active membership and revision on each request and again before service dispatch. Directory passwords are verified at login. For immediate offboarding, disable the account in Manager as well as in LDAP. Login attempts are limited per process to ten per username and 120 total per minute. Apply deployment-level rate limits at ingress too.
 
-The PostgreSQL `events` table records account changes, grants, sign-in events and scope or role denials. The CLI prints the last 100. The local activity journal records action tickets and outcomes joined to actor and assignment IDs in `team_activity`. Restrict access and set retention for both stores. For recovery, stop access first, restore both stores consistently, invalidate restored sessions and review assignments before reopening. Switching a product to unmanaged mode requires a deliberate local recovery procedure.
+The PostgreSQL `events` table records account changes, grants, sign-in events and scope or role denials. The CLI prints the last 100. New role changes record the resulting role as `set_role`. Forced sign-outs appear as `revoke_sessions`. The actor identifies the owner interface (`manager-owner`) or the local CLI (`manager-host`).
+
+The local activity journal records action tickets and outcomes joined to actor and assignment IDs in `team_activity`. Restrict access and set retention for both stores. For recovery, stop access first, restore both stores consistently, invalidate restored sessions and review assignments before reopening. Switching a product to unmanaged mode requires a deliberate local recovery procedure.
 
 ## Verify changes in a disposable environment
 

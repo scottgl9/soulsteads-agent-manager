@@ -95,6 +95,13 @@ pub(crate) enum Change {
     Revoke {
         binding: Uuid,
     },
+    SetRole {
+        binding: Uuid,
+        role: Role,
+    },
+    RevokeSessions {
+        account: Uuid,
+    },
     SetEnabled {
         account: Uuid,
         enabled: bool,
@@ -212,8 +219,11 @@ impl Service {
         let (_permit, client) = self.client().await?;
         let users = client
             .query(
-                "SELECT id,username,enabled FROM accounts ORDER BY username LIMIT 1001",
-                &[],
+                "SELECT a.id,a.username,a.enabled,
+                    (SELECT count(*) FROM sessions s WHERE s.account=a.id AND s.audience=$1
+                     AND s.provider_tag=$2 AND s.revision=a.revision AND s.expires_at>clock_timestamp())
+                 FROM accounts a ORDER BY a.username LIMIT 1001",
+                &[&self.cfg.audience, &self.cfg.provider_tag()],
             )
             .await?;
         if users.len() > 1000 {
@@ -223,7 +233,8 @@ impl Service {
             .iter()
             .map(|row| {
                 Ok(json!({"id":row.try_get::<_,String>(0)?,
-                    "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?}))
+                    "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?,
+                    "sessions":row.try_get::<_,i64>(3)?}))
             })
             .collect::<Result<Vec<_>>>()?;
         let grants = bindings(&client, &self.cfg, None).await?;
@@ -443,7 +454,12 @@ impl Service {
         })
     }
 
-    pub async fn change(&self, fleet: &Fleet, change: Change) -> Result<Value> {
+    pub async fn change(
+        &self,
+        fleet: &Fleet,
+        change: Change,
+        actor: &'static str,
+    ) -> Result<Value> {
         let (_permit, mut client) = self.client().await?;
         let tx = client.transaction().await?;
         let audience = &self.cfg.audience;
@@ -488,7 +504,58 @@ impl Service {
                 if added != 1 {
                     return Err(Error::Conflict);
                 }
-                record_change(&tx, audience, "grant", &account, &team, &scope, role).await?;
+                record_change(
+                    &tx,
+                    audience,
+                    actor,
+                    "grant",
+                    [&account, &team, &scope, role],
+                )
+                .await?;
+            }
+            Change::SetRole { binding, role } => {
+                if role == Role::Member {
+                    return Err(Error::Invalid);
+                }
+                // A replacement gets a fresh ID so a stale form cannot edit or revoke it.
+                // Only a current local service assignment can change role in place.
+                let row = tx
+                    .query_opt(
+                        "SELECT b.account,b.team,b.scope,b.policy FROM bindings b
+                     JOIN accounts a ON a.id=b.account
+                     WHERE b.audience=$1 AND b.id=$2 AND b.role<>'member' AND b.role<>$3
+                     AND a.enabled FOR UPDATE OF a,b",
+                        &[audience, &binding.to_string(), &role.code()],
+                    )
+                    .await?
+                    .ok_or(Error::Conflict)?;
+                let scope = row.try_get::<_, &str>(2)?;
+                if self.policy(fleet, scope, role)? != row.try_get::<_, &str>(3)? {
+                    return Err(Error::Conflict);
+                }
+                tx.execute(
+                    "UPDATE bindings SET id=$1,role=$2 WHERE audience=$3 AND id=$4",
+                    &[
+                        &Uuid::new_v4().to_string(),
+                        &role.code(),
+                        audience,
+                        &binding.to_string(),
+                    ],
+                )
+                .await?;
+                record_change(
+                    &tx,
+                    audience,
+                    actor,
+                    "set_role",
+                    [row.try_get(0)?, row.try_get(1)?, scope, role.code()],
+                )
+                .await?;
+            }
+            Change::RevokeSessions { account } => {
+                let id = account.to_string();
+                invalidate(&tx, &id).await?;
+                event(&tx, &self.cfg, actor, "revoke_sessions", Some(&id)).await?;
             }
             Change::SetEnabled { account, enabled } => {
                 let id = account.to_string();
@@ -506,7 +573,7 @@ impl Service {
                 event(
                     &tx,
                     &self.cfg,
-                    "manager-owner",
+                    actor,
                     if enabled { "enable" } else { "disable" },
                     Some(&id),
                 )
@@ -525,11 +592,9 @@ impl Service {
                 record_change(
                     &tx,
                     audience,
+                    actor,
                     "revoke",
-                    row.try_get(0)?,
-                    row.try_get(1)?,
-                    &scope,
-                    row.try_get(3)?,
+                    [row.try_get(0)?, row.try_get(1)?, &scope, row.try_get(3)?],
                 )
                 .await?;
             }
@@ -542,17 +607,15 @@ impl Service {
 async fn record_change(
     tx: &Transaction<'_>,
     audience: &str,
+    actor: &str,
     event: &str,
-    account: &str,
-    team: &str,
-    scope: &str,
-    role: &str,
+    [account, team, scope, role]: [&str; 4],
 ) -> Result<()> {
     invalidate(tx, account).await?;
     tx.execute(
         "INSERT INTO events(audience,actor,event,account,team,scope,role)
-        VALUES($1,'manager-owner',$2,$3,$4,$5,$6)",
-        &[&audience, &event, &account, &team, &scope, &role],
+        VALUES($1,$2,$3,$4,$5,$6,$7)",
+        &[&audience, &actor, &event, &account, &team, &scope, &role],
     )
     .await?;
     Ok(())

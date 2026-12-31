@@ -77,7 +77,7 @@ async fn change(
     Json(change): Json<Change>,
 ) -> Result<Json<Value>, Code> {
     admin(&app, &headers)?
-        .change(&app.fleet, change)
+        .change(&app.fleet, change, "manager-owner")
         .await
         .map(Json)
         .map_err(Code::from)

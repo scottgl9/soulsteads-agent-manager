@@ -268,9 +268,29 @@ async function test(){
   for(const p of products) await offline(p.origin+p.home);
   disconnected=false;
   console.log("PASS Manager outage denies managed requests and local sign-in stays disabled");
-  await page.goto(mgr+"/team");
-  await page.getByRole("button",{name:"Sign out"}).click();
-  await page.locator("#submit:enabled").waitFor();
+  const ownerSignOut=process.argv.includes("--owner-signout");
+  if(ownerSignOut){
+    const admin=await browser.newPage({ignoreHTTPSErrors:true});
+    admin.on("pageerror",e=>errors.push(e.message));
+    admin.on("dialog",d=>d.accept());
+    await admin.goto(mgr+"/");
+    await admin.getByLabel("Username",{exact:true}).fill("owner");
+    await admin.getByLabel("Password",{exact:true}).fill(boardPassword);
+    await admin.getByRole("button",{name:"Sign in",exact:true}).click();
+    await admin.getByRole("button",{name:"Settings",exact:true}).click();
+    await admin.getByText("Accounts and sign-in access").click();
+    const row=admin.locator(".team-assignments details .row").filter({hasText:username+" · "});
+    await row.getByText(username+" · 1 active session",{exact:true}).waitFor();
+    await row.getByRole("button",{name:"Sign out everywhere"}).click();
+    await row.getByText(username+" · 0 active sessions",{exact:true}).waitFor();
+    await admin.close();
+    await page.goto(mgr+"/team");
+    await page.locator("#submit:enabled").waitFor();
+  } else {
+    await page.goto(mgr+"/team");
+    await page.getByRole("button",{name:"Sign out"}).click();
+    await page.locator("#submit:enabled").waitFor();
+  }
   await page.goto(wb+"/");
   assert.equal((await request("/api/session")).status,401);
   if(!boardOnly){
@@ -283,7 +303,7 @@ async function test(){
     await page.getByText("Sign in with Agent Manager").waitFor();
   }
   assert.deepEqual(errors,[]);
-  console.log("PASS centralized logout revoked all connected products");
+  console.log("PASS",ownerSignOut ? "owner sign-out" : "centralized logout","revoked all connected products");
   await stop(work);
   fs.renameSync(join(root,"humans/manager-auth.json"),join(root,"held.json"));
   const missing=start(board,boardArgs);

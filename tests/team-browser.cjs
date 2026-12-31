@@ -58,6 +58,22 @@ async function run() {
       await button("Assign role").click();
       await page.getByText(role + suffix + " · test · " + scope + " · " + role, {exact:true}).waitFor();
     }
+    const viewer = "viewer" + suffix;
+    const label = viewer + " · test · " + scope + " · ";
+    const assignment = page.locator(".team-assignments .row").filter({hasText:label});
+    const changeRole = assignment.getByRole("button", {name:"Change role"});
+    assert(await changeRole.isDisabled());
+    await assignment.getByRole("combobox").selectOption("auditor");
+    await changeRole.click();
+    await page.getByText(label + "auditor", {exact:true}).waitFor();
+    const access = JSON.parse(cli("access"));
+    const user = access.accounts.find(a => a.username === viewer);
+    const updated = access.bindings.find(g => g.account === user.id && g.scope === scope);
+    assert.equal(updated.role, "auditor");
+    cli("set-role", updated.id, "viewer");
+    await button("Refresh access").click();
+    await page.getByText(label + "viewer", {exact:true}).waitFor();
+    console.log("PASS owner role change and CLI replacement visible after refresh");
     await page.goto(origin + "/team");
     await login("viewer" + suffix);
     await button("Check status").click();

@@ -88,7 +88,7 @@ def session(cookie, status=200):
     return api("team", {"op": "session"}, cookie=cookie, status=status)
 
 
-def handoff(cookie, binding):
+def handoff(cookie, binding, *, pending=False):
     verifier = secrets.token_urlsafe(32)
     challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
     request = {"client_id": "board", "response_type": "code", "redirect_uri": apps[0]["redirect_uri"],
@@ -100,6 +100,8 @@ def handoff(cookie, binding):
     assert callback.netloc == "board.example.test" and query["state"] == [request["state"]]
     exchange = {"client_id": "board", "client_secret": clients["board"], "grant_type": "authorization_code",
                 "code": query["code"][0], "redirect_uri": request["redirect_uri"], "code_verifier": verifier}
+    if pending:
+        return exchange
     api("identity/token", {**exchange, "code_verifier": secrets.token_urlsafe(32)}, form=True, status=401)
     api("identity/token", exchange, form=True, cookie=cookie, status=403)
     result = api("identity/token", exchange, form=True)
@@ -188,8 +190,55 @@ path='/private/test/path'
         assert api("team", {"op": "history", "binding": a}, cookie=auditor)["events"] == []
         node.write_text(initial + "# changed\n")
         api("team", {"op": "inspect", "binding": o}, cookie=operator, status=404)
+        change = {"op": "set_role", "binding": v, "role": "auditor"}
+        api("team-access", change, status=409, bearer=admin)
         node.write_text(initial)
         print("PASS resource, role, origin, private API and policy isolation", flush=True)
+        api("team-access", change, cookie=operator, status=401)
+        cli("set-role", v, "member", success=False)
+        api("team-access", {**change, "role": "member"}, bearer=admin, status=400)
+        api("team-access", {**change, "binding": m}, bearer=admin, status=409)
+        api("team-access", {**change, "role": "viewer"}, bearer=admin, status=409)
+        assert session(viewer)["assignments"][0]["id"] == v
+        api("team-access", change, bearer=admin)
+        session(viewer, 401)
+        api("team-access", change, bearer=admin, status=409)
+        cli("revoke", v, success=False)
+        viewer = login("viewer")
+        replacement = session(viewer)["assignments"][0]
+        assert replacement["role"] == "auditor" and replacement["id"] != v
+        assert replacement["scope"] == "here/board" and replacement["team"] == "alpha"
+        assert api("team", {"op": "history", "binding": replacement["id"]}, cookie=viewer)["events"] == []
+        cli("set-role", replacement["id"], "viewer")
+        session(viewer, 401)
+        viewer = login("viewer")
+        v = session(viewer)["assignments"][0]["id"]
+        api("team", {"op": "history", "binding": v}, cookie=viewer, status=403)
+        cli("grant", accounts["unassigned"], "beta", "viewer", "here/chat")
+        readonly = session(login("unassigned"))["assignments"][0]
+        api("team-access", {**change, "binding": readonly["id"], "role": "operator"}, bearer=admin, status=400)
+        cli("revoke", readonly["id"])
+        print("PASS atomic role edits, stale assignment rejection and host policy", flush=True)
+        second = login("member")
+        token = handoff(member, m)
+        pending = handoff(second, m, pending=True)
+        signout = {"op": "revoke_sessions", "account": accounts["member"]}
+        api("team-access", signout, cookie=operator, status=401)
+        api("team-access", {**signout, "account": str(uuid.uuid4())}, bearer=admin, status=409)
+        def active_sessions():
+            roster = api("team-access", bearer=admin)["accounts"]
+            return next(a["sessions"] for a in roster if a["username"] == "member")
+        assert active_sessions() == 2
+        api("team-access", signout, bearer=admin)
+        assert active_sessions() == 0
+        session(member, 401)
+        session(second, 401)
+        assert not api("identity/introspect", token, form=True)["active"]
+        api("identity/token", pending, form=True, status=401)
+        assert session(operator)["username"] == "operator"
+        member = login("member")
+        assert session(member)["assignments"][0]["id"] == m
+        print("PASS owner sign-out across sessions, product tokens and pending approvals", flush=True)
         token = handoff(member, m)
         api("identity/revoke", token, form=True)
         assert not api("identity/introspect", token, form=True)["active"]
@@ -208,6 +257,11 @@ path='/private/test/path'
         session(auditor, 401)
         audit = cli("audit")
         assert password not in audit and "role_denied" in audit and "unassigned_resource" in audit
+        entries = list(map(json.loads, audit.splitlines()))
+        edits = [(e["actor"], e["role"]) for e in entries if e["event"] == "set_role"]
+        assert edits == [("manager-host", "viewer"), ("manager-owner", "auditor")]
+        assert any(e["event"] == "revoke_sessions" and e["account"] == accounts["member"]
+                   and e["actor"] == "manager-owner" for e in entries)
     with serve() as api:
         session(operator, 401)
         assert session(login("operator"))["username"] == "operator"
