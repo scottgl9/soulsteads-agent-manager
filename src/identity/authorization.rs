@@ -79,17 +79,32 @@ impl Service {
                 .map(|r| serde_json::from_str(r.try_get(0)?).map_err(|_| Error::Unavailable))
                 .collect()
         }
-        let workloads=rows(db,"SELECT (to_jsonb(w)-'policy'-'audience')::text FROM workloads w WHERE audience=$1 ORDER BY client_id,agent",&self.cfg.audience).await?;
+        let mut workloads = rows(
+            db,
+            "SELECT (to_jsonb(w)-'audience')::text FROM workloads w
+            WHERE audience=$1 ORDER BY client_id,agent",
+            &self.cfg.audience,
+        )
+        .await?;
+        for item in &mut workloads {
+            let client = item["client_id"].as_str().ok_or(Error::Unavailable)?;
+            let configured = self
+                .application(client)
+                .is_ok_and(|app| app.workloads && item["policy"] == app.policy());
+            let fields = item.as_object_mut().ok_or(Error::Unavailable)?;
+            fields.remove("policy");
+            fields.insert("configured".into(), json!(configured));
+        }
         let groups=rows(db,"SELECT (to_jsonb(d)-'policy'-'audience'-'provider_tag')::text FROM directory_rules d WHERE audience=$1 ORDER BY scope,provider,group_key",&self.cfg.audience).await?;
         let row = db
             .query_one(
-                "SELECT checked_at::text,failures,conflicts FROM directory_sync",
+                "SELECT checked_at::text,failures,conflicts,coalesce(checked_at<=clock_timestamp()-interval '3 minutes',false) FROM directory_sync",
                 &[],
             )
             .await?;
         Ok(
             json!({"groups":groups,"workloads":workloads,"providers":self.cfg.group_readers.enabled(),
-            "checked_at":row.try_get::<_,Option<String>>(0)?,"failures":row.try_get::<_,i32>(1)?,"conflicts":row.try_get::<_,i32>(2)?}),
+            "stale":row.try_get::<_,bool>(3)?,"checked_at":row.try_get::<_,Option<String>>(0)?,"failures":row.try_get::<_,i32>(1)?,"conflicts":row.try_get::<_,i32>(2)?}),
         )
     }
 

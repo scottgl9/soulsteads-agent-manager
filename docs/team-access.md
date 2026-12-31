@@ -61,7 +61,7 @@ The list shows an enabled account and its stable ID. Sign-in requires at least o
 
 ## Assign a role
 
-Sign in as the owner. Open **Settings → Team access**. Choose an account, a stable team ID, a resource and a role. Select **Assign role** and confirm. Team IDs are case-sensitive identifiers. Keep them stable and never reuse one for a different group. One resource belongs to one team at a time. A person can have different roles on different resources.
+Sign in as the owner. Open **Team access → People and roles** in the sidebar or use **Settings → Team access**. See [product roles and group access](managed-authorization.md) for applications, directory sync and Gateway workloads. Choose an account, a stable team ID, a resource and a role. Select **Assign role** and confirm. Team IDs are case-sensitive identifiers. Keep them stable and never reuse one for a different group. One resource belongs to one team at a time. A person can have different roles on different resources.
 
 This version supports up to 1,000 accounts including disabled users, 4,096 assignments and 128 registered application instances per Manager. Each account can hold one role per resource.
 

@@ -307,7 +307,10 @@ impl Service {
                     (SELECT count(*) FROM sessions s WHERE s.account=a.id AND s.audience=$1
                      AND s.provider_tag=$2 AND s.revision=a.revision AND s.expires_at>clock_timestamp()),
                     (a.factors::json->>'otp') IS NOT NULL,
-                    coalesce(json_array_length(a.factors::json->'keys'),0)
+                    coalesce(json_array_length(a.factors::json->'keys'),0),
+                    CASE WHEN a.ad_guid IS NOT NULL THEN 'active_directory'
+                         WHEN a.ldap_uuid IS NOT NULL THEN 'openldap'
+                         WHEN a.google_sub IS NOT NULL THEN 'google' ELSE 'password' END
                  FROM accounts a ORDER BY a.username LIMIT 1001",
                 &[&self.cfg.audience, &self.session_tag()?],
             )
@@ -322,10 +325,12 @@ impl Service {
             .map(|row| {
                 let id: String = row.try_get(0)?;
                 let required = policy.required(&id, &grants)?;
-                Ok(json!({"id":id, "mfa_required":required,
+                Ok(
+                    json!({"id":id, "mfa_required":required,"provider":row.try_get::<_,String>(6)?,
                     "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?,
                     "sessions":row.try_get::<_,i64>(3)?,
-                    "totp":row.try_get::<_,bool>(4)?,"passkeys":row.try_get::<_,i32>(5)?}))
+                    "totp":row.try_get::<_,bool>(4)?,"passkeys":row.try_get::<_,i32>(5)?}),
+                )
             })
             .collect::<Result<Vec<_>>>()?;
         let applications=self.cfg.applications.iter().map(|a|json!({"scope":a.scope(),"policy":a.policy(),"application":true,"redirect_uri":a.redirect_uri,"roles":a.roles,"workloads":a.workloads})).collect::<Vec<_>>();

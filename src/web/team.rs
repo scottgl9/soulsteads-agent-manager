@@ -335,7 +335,11 @@ async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, C
             let assignments = principal
                 .bindings
                 .iter()
-                .map(|g| json!({"id":g.id,"scope":g.scope,"team":g.team,"role":g.role,"product_role":g.product_role,"origin":service.application_origin(g)}))
+                .map(|g| {
+                    json!({"id":g.id,"scope":g.scope,"team":g.team,"role":g.role,
+                    "product_role":g.product_role,"from_group":g.directory_rule.is_some(),
+                    "role_mfa":g.role_mfa,"origin":service.application_origin(g)})
+                })
                 .collect::<Vec<_>>();
             return Ok(json!({"username":principal.username,"assignments":assignments}));
         }

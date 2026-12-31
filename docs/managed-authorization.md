@@ -2,6 +2,17 @@
 
 Use this guide after [setting up Manager sign-in](managed-products.md). Back up your PostgreSQL identity database and [upgrade to schema 4](federated-login.md#upgrade-an-earlier-team-database) with earlier Manager processes stopped. The upgrade ends sessions and preserves existing accounts and grants. Applications without a role catalog retain their previous behavior. Standalone installations keep their own authentication.
 
+## Review access in the web console
+
+Sign in as the owner and open **Team access** in the sidebar. You can also manage the same permissions from **Settings**. Use **Refresh access** after edits made elsewhere.
+
+- **People and roles** lets you filter by account, team, resource or role. Expand **Accounts and sign-in access** to check login methods, MFA enrollment and active sessions. Review direct and group grants under **Current assignments**.
+- **Applications** shows the registered destinations, named roles and which roles require MFA. **Sign-in only** means the application still uses the original subject mapping.
+- **Directory groups** shows configured mappings, the latest refresh, failures and conflicting grants. Fix an overdue refresh before relying on directory access.
+- **Agents and services** lists the registered certificate fingerprints and allowed routes. A registration shows the Manager configuration. Check the Gateway host separately to confirm enforcement.
+
+Team members see their own roles and how they were assigned at `/team`. The consent prompt identifies the product and role before they continue.
+
 ## Select the local permissions for a person
 
 1. Provision a separate enabled account for each person and permitted role in the product. For example, give `sam-view` viewer access and `sam-ops` operator access on Gateway. Check the local permissions before you make them available. The product continues to enforce them.
@@ -48,7 +59,7 @@ First link each account to its immutable [OpenLDAP entryUUID](team-access.md) or
 - Active Directory uses LDAPS and direct `memberOf` membership under the configured people DN. Grant read access to `objectGUID`, `memberOf` and account state. Disabled accounts are excluded. Keep results within the server search limit.
 - For Google Workspace, authorize a delegated administrator for offline access using the configured Google OAuth client and the `https://www.googleapis.com/auth/admin.directory.group.member.readonly` scope. Enable the Admin SDK Directory API. Use the immutable group ID. Only active direct users count. The reader accepts up to 50 pages of 100 results.
 
-Restart Manager. As the owner, open **Settings → Team access**, choose a provider under **Assign to**, enter the full group DN or Google group ID and select **Map group**. Use **Sync groups now** to check the result.
+Restart Manager. As the owner, open **Team access → Directory groups**, choose a **Directory provider**, enter the full group DN or Google group ID and select **Map group**. Use **Sync groups now** to check the result.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" map-group openldap 'cn=ops,dc=example,dc=org' alpha member app:gateway --product-role operator

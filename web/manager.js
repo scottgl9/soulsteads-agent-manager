@@ -46,7 +46,7 @@
     openclaw: "OpenClaw",
   };
   const navSections = {
-    "Start": ["Overview", "Settings", "Product settings", "Setup"],
+    "Start": ["Overview", "Settings", "Team access", "Product settings", "Setup"],
     "Inventory": ["Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
     "Operations": ["Activity", "Vault"],
@@ -3035,7 +3035,7 @@
       q = $("query").value.toLowerCase().trim();
     const out = $("content");
     if (tab !== "Product settings" && productSettingsCleanup) { productSettingsCleanup(); productSettingsCleanup = null; }
-    if (["Settings", "Product settings"].includes(tab) && out.dataset.settingsActive === tab && out.firstChild) return;
+    if (["Settings", "Team access", "Product settings"].includes(tab) && out.dataset.settingsActive === tab && out.firstChild) return;
     delete out.dataset.settingsActive;
     if (policyDraft?.target !== (machineInspection || null)) policyDraft = null;
     const active = document.activeElement;
@@ -3074,8 +3074,8 @@
     $("finding").hidden = tab !== "Overview";
     $("outcome").hidden = tab !== "Activity";
     $("group").disabled = !available.fleet;
-    $("filters").hidden = ["Setup", "Vault", "Settings", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
-    $("tools").hidden = ["Setup", "Storage", "Vault", "Settings", "Product settings"].includes(tab);
+    $("filters").hidden = ["Setup", "Vault", "Settings", "Team access", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
+    $("tools").hidden = ["Setup", "Storage", "Vault", "Settings", "Team access", "Product settings"].includes(tab);
     $("time").hidden = ["Vault", "Containers"].includes(tab);
     $("notice").hidden = ["Storage", "Vault", "Containers"].includes(tab);
     out.hidden = ["Storage", "Vault", "Containers"].includes(tab);
@@ -3115,6 +3115,17 @@
       $("scope").textContent = "Host-granted configuration";
       out.dataset.settingsActive = tab;
       productSettingsCleanup = window.ManagerProductSettings.render(out, { api, names, onApplied: loadPreferences });
+      return;
+    }
+    if (tab === "Team access") {
+      $("scope").textContent = "Identity and permissions";
+      out.dataset.settingsActive = tab;
+      if (teamAccess && !desktop) {
+        window.ManagerSettings.access(out, { teamAccess, api, el, text, box, btn,
+          accountChanged: message => logout(message || "Sign in again.") });
+      } else {
+        out.append(text("Open the owner web console with team access configured to manage permissions."));
+      }
       return;
     }
     if (tab === "Settings") {
@@ -3534,16 +3545,25 @@
     Vault: "M6 10h12a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-7a2 2 0 0 1 2-2zM8 10V7a4 4 0 1 1 8 0v3M12 14v3",
     Setup: "M9 4h6v3h4v13H5V7h4zM9 7h6M9 12h6M9 16h6",
     Settings: "M4 6h16M4 12h16M4 18h16M8 4v4M16 10v4M10 16v4",
+    "Team access": "M12 2 4 5v6c0 5 4 9 8 11 4-2 8-6 8-11V5L12 2zM8 12l3 3 5-6",
     "Product settings": "M4 4h16v16H4zM8 8h8M8 12h8M8 16h5",
   };
+  let teamNavigation;
   for (const [label, routes] of Object.entries(navSections)) {
     const group = box("nav-group", el("span", label, "nav-label"));
-    for (const name of routes) group.append(menuButton(name, navIcons[name], () => {
-      if (tab !== name || inspectedAgent || inspectedMachine || backupScope) navigate(name);
-      expand("menu", false);
-      window.scrollTo(0, 0);
-      focusContent();
-    }));
+    for (const name of routes) {
+      const button = menuButton(name, navIcons[name], () => {
+        if (tab !== name || inspectedAgent || inspectedMachine || backupScope) navigate(name);
+        expand("menu", false);
+        window.scrollTo(0, 0);
+        focusContent();
+      });
+      if (name === "Team access") {
+        teamNavigation = button;
+        button.hidden = true;
+      }
+      group.append(button);
+    }
     $("navigation").querySelector("nav").append(group);
   }
   for (const id of ["menu", "filterToggle"]) {
@@ -3622,7 +3642,7 @@
   setInterval(() => {
     if ($("shell").hidden || busy) return;
     if (tab === "Containers") { containers.tick(autoRefreshSeconds); return; }
-    if (autoRefreshSeconds && readAt && Date.now() - readAt >= autoRefreshSeconds * 1000 && !["Settings", "Product settings", "Setup", "Vault"].includes(tab)) { void refresh(); return; }
+    if (autoRefreshSeconds && readAt && Date.now() - readAt >= autoRefreshSeconds * 1000 && !["Settings", "Team access", "Product settings", "Setup", "Vault"].includes(tab)) { void refresh(); return; }
     if (tab === "Storage") { storage.tick(); return; }
     const updated = formatReadTime();
     if ($("time").textContent !== updated) $("time").textContent = updated;
@@ -3799,7 +3819,7 @@
       passkeysAvailable = result.webauthn === true;
       showAuth(result.mode);
       teamAccess = result.team_access === true;
-      $("team-link").hidden = !teamAccess || desktop;
+      $("team-link").hidden = teamNavigation.hidden = !teamAccess || desktop;
       $("problem").textContent = "";
       $("local-setup-help").hidden = !(result.mode === "enrollment" && result.local_setup_available);
       if (desktop && desktopBinding(result.desktop_binding)) beginSession(result.desktop_binding, true);

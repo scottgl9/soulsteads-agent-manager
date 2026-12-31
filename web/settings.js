@@ -35,6 +35,10 @@ window.ManagerSettings = (() => {
           const apps = el("fieldset");
           apps.append(el("legend","Protected applications"),text("Require verification for every member, including future assignments."));
           for (const app of team.applications) toggle(apps, app.scope,"applications",app.scope.slice(4));
+          for (const app of team.applications) {
+            const protectedRoles = Object.keys(app.roles || {}).filter(role => app.roles[role]);
+            if (protectedRoles.length) apps.append(text(app.scope + " always requires verification for " + protectedRoles.join(", ") + ". The host sets this in the application profile."));
+          }
           if (team.applications.length) body.append(apps);
           const people = el("details");
           people.append(el("summary","Application administrators and purchase approvers"),
@@ -73,47 +77,103 @@ window.ManagerSettings = (() => {
     }
     body.append(btn("Manage verification policy",()=>{body.replaceChildren();load();}));
   }
-  function teamCard(out, { api, el, text, box, btn }) {
+  function teamCard(out, { api, el, text, box, btn }, dedicated = false) {
     const panel = box("card team-access");
     const status = text("");
     status.setAttribute("role", "status");
     const content = box("team-assignments");
     const reload = btn("Refresh access", () => load());
     const serviceRoles = [["Viewer", "viewer"], ["Auditor", "auditor"], ["Operator", "operator"]];
-    panel.append(el("h2", "Team access"),
-      text("Assign one role per person and resource. Viewers can check status. Auditors also see team actions. Operators can control approved services."),
-      text("Use the Manager team CLI to create accounts. Changing an assignment signs that person out."), content, status, reload);
+    const methods = {password:"PostgreSQL password",active_directory:"Active Directory",openldap:"OpenLDAP",google:"Google"};
+    const tag = (value, warn = false) => el("span",value,"access-tag" + (warn ? " attention" : ""));
+    const header = box("access-header",el("h2",dedicated ? "Permissions" : "Team access"),reload);
+    let current = "people";
+    let query = "";
+    panel.append(header, status, content);
     out.append(panel);
     async function load(change) {
       reload.disabled = true;
-      const showAccounts = content.querySelector("details")?.open;
+      const showAccounts = content.querySelector(".access-accounts")?.open;
       content.replaceChildren();
+      status.className = "";
       status.textContent = "Checking assignments…";
       try {
-        if (change) await api("team-access", change);
+        const result = change && await api("team-access", change);
         const {accounts, targets, applications, bindings, authorization} = await api("team-access");
         targets.push(...applications);
         if (!panel.isConnected) return;
         const users = new Map(accounts.map(a => [a.id, a.username]));
         const enabled = new Set(accounts.filter(a => a.enabled).map(a => a.id));
-        const directory = el("details");
+        const panes = {};
+        const switcher = box("access-views");
+        switcher.setAttribute("role","group");
+        switcher.setAttribute("aria-label","Access categories");
+        function show(key) {
+          current = key;
+          for (const [name,{section,button}] of Object.entries(panes)) {
+            section.hidden = name !== key;
+            button.setAttribute("aria-pressed",String(name === key));
+          }
+        }
+        function pane(key,label,count) {
+          const section = el("section",null,"access-pane");
+          section.setAttribute("aria-label",label);
+          const button = btn("",()=>show(key));
+          button.setAttribute("aria-label",label);
+          button.append(el("span",label),el("span",String(count),"access-count"));
+          switcher.append(button);
+          content.append(section);
+          panes[key] = {section, button};
+          return section;
+        }
+        content.append(switcher);
+        const people = pane("people","People and roles",accounts.length);
+        const apps = pane("apps","Applications",applications.length);
+        const groups = pane("groups","Directory groups",authorization.groups.length);
+        const workloads = pane("workloads","Agents and services",authorization.workloads.length);
+        const search = el("input");
+        search.type = "search";
+        search.placeholder = "Find a person, team, resource or role";
+        search.setAttribute("aria-label","Filter accounts and assignments");
+        search.value = query;
+        const matches = [];
+        const count = text("");
+        const filter = () => {
+          query = search.value;
+          const term = query.trim().toLowerCase();
+          let visible = 0;
+          for (const {row, label, grant} of matches) {
+            row.hidden = !label.toLowerCase().includes(term);
+            if (grant && !row.hidden) visible++;
+          }
+          count.textContent = visible + " of " + bindings.length + (bindings.length === 1 ? " assignment" : " assignments");
+        };
+        search.oninput = filter;
+        people.append(box("access-search",search,count));
+        const directory = el("details",null,"access-accounts");
         directory.open = Boolean(showAccounts);
         directory.append(el("summary", "Accounts and sign-in access"));
         for (const a of accounts) {
           const action = a.enabled ? "Disable" : "Enable";
           const count = a.sessions + (a.sessions === 1 ? " active session" : " active sessions");
-          const row = box("row", text(a.username + " · " + (a.enabled ? count : "Disabled")));
-          const methods = [];
-          if (a.totp) methods.push("Authenticator");
-          if (a.passkeys) methods.push(a.passkeys + (a.passkeys === 1 ? " passkey" : " passkeys"));
-          row.append(text(methods.join(" · ") || "No Manager factors enrolled"));
-          if (a.mfa_required) row.append(text(methods.length ? "MFA required" : "Enrollment required"));
-          if (a.enabled) row.append(btn("Sign out everywhere", () => {
+          const provider = methods[a.provider] || a.provider;
+          const description = box("access-person",el("strong",a.username + " · " + (a.enabled ? count : "Disabled")));
+          const badges = box("access-meta",tag(provider),tag(a.enabled ? "Enabled" : "Disabled",!a.enabled));
+          const actions = box("access-actions");
+          description.append(badges);
+          const row = box("row", description,actions);
+          matches.push({row,label:[a.username,provider,a.id].join(" ")});
+          const factors = [];
+          if (a.totp) factors.push("Authenticator");
+          if (a.passkeys) factors.push(a.passkeys + (a.passkeys === 1 ? " passkey" : " passkeys"));
+          badges.append(text(factors.join(" · ") || "No verification method"));
+          if (a.mfa_required) badges.append(tag(factors.length ? "MFA required" : "Enrollment required", !factors.length));
+          if (a.enabled) actions.append(btn("Sign out everywhere", () => {
             if (confirm("Sign " + a.username + " out of Manager and all managed products? They can sign in again with their existing roles.")) {
               load({op:"revoke_sessions",account:a.id});
             }
           }));
-          row.append(btn(action, () => {
+          actions.append(btn(action, () => {
             const effect = a.enabled ? "Sign out all active sessions" : "Restore existing roles";
             if (confirm(action + " " + a.username + "? " + effect + ".")) {
               load({op:"set_enabled",account:a.id,enabled:!a.enabled});
@@ -121,7 +181,28 @@ window.ManagerSettings = (() => {
           }));
           directory.append(row);
         }
-        content.append(directory);
+        const assignments = box("access-list");
+        const individual = box("access-editor", el("h3","Assign access"));
+        people.append(directory,individual,el("h3","Current assignments"),assignments);
+        if (!bindings.length) assignments.append(text("No assignments yet. Choose a person and a resource or application above."));
+        if (!accounts.length) directory.append(text("Use the Manager team CLI on the host to create a password or directory account."));
+        const productGrants = new Map();
+        for (const g of bindings) {
+          productGrants.set(g.scope,(productGrants.get(g.scope) || 0)+1);
+        }
+        apps.append(text("Manager selects a role at sign-in. Each product enforces the permissions of the matching local account."));
+        if (!applications.length) apps.append(text("Register products in team-access.json on the Manager host to enable managed sign-in."));
+        for (const app of applications) {
+          const roles = Object.entries(app.roles);
+          const item = box("access-item",box("access-header",el("strong",app.scope),
+            tag((productGrants.get(app.scope) || 0) + " assigned")),text(new URL(app.redirect_uri).origin));
+          const badges = box("row");
+          for (const [role,mfa] of roles) badges.append(tag(role + (mfa ? " · MFA required" : "")));
+          if (!roles.length) badges.append(tag("Sign-in only"));
+          if (app.workloads) badges.append(tag("Workload checks available"));
+          item.append(badges);
+          apps.append(item);
+        }
         const productOptions = (select, target) => {
           select.replaceChildren();
           for (const [key, mfa] of Object.entries(target?.roles || {})) {
@@ -132,14 +213,22 @@ window.ManagerSettings = (() => {
         for (const g of bindings) {
           const target = targets.find(t => t.scope === g.scope && t.policy === g.policy);
           const label = [users.get(g.account), g.team, g.scope, g.product_role || g.role].join(" · ");
-          const row = box("row", text(label + (target ? "" : " · Needs review")));
+          const named = target?.application && Object.keys(target.roles).length > 0;
+          const review = !target || (target.application && (named ? !Object.hasOwn(target.roles,g.product_role || "") : !!g.product_role));
+          const row = box("row access-grant", text(label));
+          if (review) row.append(tag("Needs review",true));
+          if (!enabled.has(g.account)) row.append(tag("Disabled",true));
+          if (target?.roles?.[g.product_role] === true) row.append(tag("MFA required"));
+          const rule = authorization.groups.find(rule => rule.id === g.directory_rule);
+          matches.push({row,label:label+" "+(rule?.group_key || ""),grant:true});
           if (g.directory_rule) {
-            const rule = authorization.groups.find(rule => rule.id === g.directory_rule);
-            row.append(text("From " + (rule ? rule.provider + " · " + rule.group_key : "directory")));
-            content.append(row);
+            row.append(tag(rule ? methods[rule.provider] + " · " + rule.group_key : "Directory group"),
+              btn("View groups",()=>show("groups")));
+            assignments.append(row);
             continue;
           }
-          if (target?.application && Object.keys(target.roles || {}).length && enabled.has(g.account)) {
+          row.append(tag("Direct"));
+          if (named && enabled.has(g.account)) {
             const select = el("select");
             select.setAttribute("aria-label", "New product role for " + label);
             productOptions(select, target);
@@ -172,98 +261,131 @@ window.ManagerSettings = (() => {
           row.append(btn("Revoke", () => {
             if (confirm("Revoke " + label + "?")) load({op: "revoke", binding:g.id});
           }));
-          content.append(row);
+          assignments.append(row);
         }
-        const form = el("form", null, "row");
-        function field(name, tag="select") {
-          const label = el("label", name);
-          const input = el(tag);
-          input.setAttribute("aria-label", name);
-          input.required = true;
-          label.append(input);
-          form.append(label);
-          return input;
-        }
-        const providers = authorization?.providers || [];
-        const source = field("Assign to");
-        source.add(new Option("Individual account", "individual"));
-        for (const provider of providers) source.add(new Option(provider + " group", provider));
-        source.parentNode.hidden = !providers.length;
-        const group = field("Directory group", "input");
-        group.maxLength = 1024;
-        const user = field("Team account");
-        for (const a of accounts) if (a.enabled) user.add(new Option(a.username,a.id));
-        const team = field("Team ID", "input");
-        team.maxLength = 64;
-        team.placeholder = "engineering";
-        const resource = field("Resource or application");
-        for (const t of targets) resource.add(new Option(t.scope, t.scope));
-        const role = field("Role");
-        for (const [name, value] of serviceRoles) role.add(new Option(name, value));
-        role.add(new Option("Member · sign-in only", "member"));
-        const productRole = field("Product role");
-        resource.onchange = () => {
-          const target = targets[resource.selectedIndex];
-          role.options[0].disabled = role.options[1].disabled = Boolean(target?.application);
-          role.options[2].disabled = !target?.control;
-          role.options[3].disabled = !target?.application;
-          role.value = target?.application ? "member" : "viewer";
-          productOptions(productRole, target);
-          productRole.parentNode.hidden = productRole.disabled;
-          role.parentNode.hidden = !productRole.disabled;
-        };
-        resource.onchange();
-        const grant = el("button", "Assign role", "primary");
-        source.onchange = () => {
-          group.disabled = source.value === "individual";
-          user.disabled = !group.disabled;
-          group.parentNode.hidden = group.disabled;
-          user.parentNode.hidden = user.disabled;
-          group.placeholder = source.value === "google" ? "Workspace group ID" : "Full group DN";
-          grant.textContent = group.disabled ? "Assign role" : "Map group";
-        };
-        source.onchange();
-        grant.type = "submit";
-        form.append(grant);
-        form.onsubmit = event => {
-          event.preventDefault();
-          const target = targets[resource.selectedIndex];
-          const who = user.disabled ? source.value + " group " + group.value.trim() : users.get(user.value);
-          const product_role = productRole.disabled ? null : productRole.value;
-          if (!target || !who || !confirm("Assign " + (product_role || role.value) + " on " + target.scope +
-            " to " + who + " in " + team.value + "?")) return;
-          const assignment = {team:team.value,scope:target.scope,policy:target.policy,role:role.value,product_role};
-          load(user.disabled ? {...assignment,op:"map_group",provider:source.value,group:group.value.trim()} :
-            {...assignment,op:"grant",account:user.value});
-        };
-        if ((user.options.length || providers.length) && targets.length) content.append(form);
-        else content.append(text("Add an enabled account and a local resource or application to assign roles."));
-        if (authorization && (providers.length || authorization.groups.length)) {
-          const info = authorization;
-          const section = box("card", el("h3","Directory groups"),
-            text("Refresh runs every minute. Direct assignments take precedence. Conflicting group assignments deny access."));
-          for (const rule of info.groups) {
-            const label = [rule.provider, rule.group_key, rule.team, rule.scope, rule.product_role || rule.role].join(" · ");
-            section.append(box("row", text(label), btn("Remove mapping", () => {
-              if (confirm("Remove " + label + " and end affected sessions?")) load({op:"unmap_group",id:rule.id});
-            })));
+        filter();
+        function assignmentForm(isGroup) {
+          const form = el("form", null, "access-form");
+          function field(name, tag="select") {
+            const label = el("label", name);
+            const input = el(tag);
+            input.setAttribute("aria-label", name);
+            input.required = true;
+            label.append(input);
+            form.append(label);
+            return input;
           }
-          section.append(text("Last refresh · " + (info.checked_at || "Pending") + " · Failed scopes " +
-            info.failures + " · Conflicting grants " + info.conflicts), btn("Sync groups now", () => load({op:"sync_groups"})));
-          content.append(section);
+          let source, group, user;
+          if (isGroup) {
+            source = field("Directory provider");
+            for (const provider of authorization.providers) source.add(new Option(methods[provider], provider));
+            group = field("Directory group", "input");
+            group.maxLength = 1024;
+            source.onchange = () => {
+              group.placeholder = source.value === "google" ? "Workspace group ID" : "Full group DN";
+            };
+            source.onchange();
+          } else {
+            user = field("Team account");
+            for (const a of accounts) if (a.enabled) user.add(new Option(a.username,a.id));
+          }
+          const team = field(isGroup ? "Group team ID" : "Team ID", "input");
+          team.maxLength = 64;
+          team.placeholder = "engineering";
+          const resource = field(isGroup ? "Group resource or application" : "Resource or application");
+          for (const t of targets) resource.add(new Option(t.scope, t.scope));
+          const role = field(isGroup ? "Group role" : "Role");
+          for (const [name, value] of serviceRoles) role.add(new Option(name, value));
+          role.add(new Option("Member · sign-in only", "member"));
+          const productRole = field(isGroup ? "Group product role" : "Product role");
+          resource.onchange = () => {
+            const target = targets[resource.selectedIndex];
+            role.options[0].disabled = role.options[1].disabled = Boolean(target?.application);
+            role.options[2].disabled = !target?.control;
+            role.options[3].disabled = !target?.application;
+            role.value = target?.application ? "member" : "viewer";
+            productOptions(productRole, target);
+            if (!productRole.disabled) {
+              const placeholder = new Option("Choose a product role", "", true, true);
+              placeholder.disabled = true;
+              productRole.add(placeholder,0);
+              productRole.value = "";
+            }
+            productRole.parentNode.hidden = productRole.disabled;
+            role.parentNode.hidden = !productRole.disabled;
+          };
+          resource.onchange();
+          const grant = el("button", isGroup ? "Map group" : "Assign role", "primary");
+          grant.type = "submit";
+          form.append(grant);
+          form.onsubmit = event => {
+            event.preventDefault();
+            const target = targets[resource.selectedIndex];
+            const who = isGroup ? methods[source.value] + " group " + group.value.trim() : users.get(user.value);
+            const product_role = productRole.disabled ? null : productRole.value;
+            if (!target || !who || !confirm("Assign " + (product_role || role.value) + " on " + target.scope +
+              " to " + who + " in " + team.value + "?")) return;
+            const assignment = {team:team.value,scope:target.scope,policy:target.policy,role:role.value,product_role};
+            load(isGroup ? {...assignment,op:"map_group",provider:source.value,group:group.value.trim()} :
+              {...assignment,op:"grant",account:user.value});
+          };
+          return form;
+        }
+        if (enabled.size && targets.length) individual.append(assignmentForm(false),
+          text("Changing access signs the person out. Operators can control only services allowed by the host."));
+        else individual.append(text("Add an enabled account and a local resource or application to assign roles."));
+        const providers = authorization.providers;
+        const info = authorization;
+        const problem = info.groups.length && (info.stale || info.failures || info.conflicts || !providers.length);
+        const lastCheck = info.checked_at ? new Date(info.checked_at).toLocaleString() : "Pending";
+        if (problem) {
+          panes.groups.button.classList.add("needs-review");
+          switcher.after(box("access-warning",text("Directory access needs review. Check the refresh and conflicting mappings."),
+            btn("Review groups",()=>show("groups"))));
+        }
+        if (providers.length || info.groups.length) {
+          const summary = box("access-item",box("access-header",el("strong","Directory refresh"),
+            tag(!providers.length ? "Readers disabled" : !info.groups.length ? "No mappings" :
+              info.stale ? "Overdue" : !info.checked_at ? "Pending" : problem ? "Needs review" : "Checked",!!problem)));
+          if (info.groups.length) {
+            summary.append(text("Last check · " + lastCheck + "  ·  Failed scopes " + info.failures + "  ·  Conflicts " + info.conflicts));
+            if (providers.length) summary.append(btn("Sync groups now", () => load({op:"sync_groups"})));
+          }
+          groups.append(summary);
+        }
+        if (providers.length && targets.length) {
+          groups.append(box("access-editor", el("h3","Map a directory group"),assignmentForm(true),
+            text("Only linked accounts receive roles. Direct grants take precedence. Conflicting group roles deny access.")));
+          groups.append(text("Manager checks membership every minute. Group access expires after three minutes without a successful check."));
+        } else if (!providers.length) groups.append(text("Configure a read-only group reader in team-access.json on the host, then restart Manager."));
+        else groups.append(text("Add a resource or application to map a group."));
+        for (const rule of info.groups) {
+          const label = [methods[rule.provider],rule.group_key,rule.team,rule.scope,rule.product_role || rule.role].join(" · ");
+          const item = box("row access-grant",text(label),tag(bindings.filter(b=>b.directory_rule===rule.id).length + " assigned"));
+          if (!providers.includes(rule.provider)) item.append(tag("Reader disabled",true));
+          item.append(btn("Remove mapping", () => {
+            if (confirm("Remove " + label + " and end affected sessions?")) load({op:"unmap_group",id:rule.id});
+          }));
+          groups.append(item);
         }
         const gateways = applications.filter(a => a.workloads);
         if (authorization && (gateways.length || authorization.workloads.length)) {
-          const section = box("card",el("h3","Agents and services"),
-            text("Register a Gateway mTLS certificate and the exact routes it can use. Gateway policy and approvals still apply."));
+          const section = workloads;
+          section.append(text("Only registered certificates can request keys when Gateway requires Manager authorization. Local policy and human approvals still apply."));
           for (const w of authorization.workloads) {
             const label = [w.kind, w.agent, w.team, w.client_id, w.routes.join(", ")].join(" · ");
-            section.append(box("row",text(label),el("code",w.fingerprint),btn("Revoke identity", () => {
-              if (confirm("Revoke " + label + " and deny its next request?")) load({op:"revoke_workload",id:w.id});
-            })));
+            const pin = el("details");
+            pin.append(el("summary","Client certificate · SHA-256"),el("code",w.fingerprint));
+            const item = box("access-item",box("access-header",el("strong",w.agent),tag(w.kind),
+              tag(w.configured ? "Registered" : "Review Gateway profile",!w.configured)),
+              text(w.team + " · " + w.client_id),box("row",...w.routes.map(route=>tag(route))),pin,
+              btn("Revoke identity", () => {
+                if (confirm("Revoke " + label + " and deny its next request?")) load({op:"revoke_workload",id:w.id});
+              }));
+            section.append(item);
           }
           if (gateways.length) {
-            const form = el("form",null,"row");
+            const form = el("form",null,"access-form");
             const input = (caption, choices) => {
               const field = el(choices ? "select" : "input");
               field.required = true;
@@ -280,25 +402,40 @@ window.ManagerSettings = (() => {
             const agent = input("Gateway workload name");
             const pin = input("Certificate fingerprint (SHA-256)");
             pin.pattern = "[a-fA-F0-9]{64}";
+            pin.placeholder = "64 hexadecimal characters";
+            agent.pattern = "[a-z0-9][a-z0-9_\\-]{0,63}";
+            agent.placeholder = "worker-01";
             const routes = input("Allowed routes (comma separated)");
+            routes.placeholder = "read, create-ticket";
+            routes.oninput = () => routes.setCustomValidity("");
             const submit = el("button","Register identity","primary");
             submit.type = "submit";
             form.append(submit);
             form.onsubmit = event => {
               event.preventDefault();
               const allowed = routes.value.split(",").map(r => r.trim());
+              if (allowed.length > 128 || new Set(allowed).size !== allowed.length || allowed.some(r=>!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(r))) {
+                routes.setCustomValidity("Use up to 128 unique route names with lowercase letters, digits, hyphens or underscores. Start with a letter or digit.");
+                routes.reportValidity();
+                return;
+              }
               if (confirm("Register " + agent.value + " on " + gateway.value + " for " + allowed.join(", ") + "?")) {
                 load({op:"register_workload",client_id:gateway.value,team:team.value,kind:kind.value,
                   agent:agent.value,fingerprint:pin.value.toLowerCase(),routes:allowed});
               }
             };
-            section.append(form);
+            section.append(box("access-editor",el("h3","Register an identity"),form,
+              text("Use the client certificate fingerprint and team configured for Gateway. Enable manager-workloads.required on the Gateway host to enforce these grants.")));
           }
-          content.append(section);
-        }
-        status.textContent = change ? "Access updated." : "";
+        } else workloads.append(text("Enable workloads for a Gateway application in team-access.json on the Manager host, then restart Manager."));
+        show(current);
+        status.textContent = change?.op === "sync_groups" ? "Refresh complete · " + result.granted + " granted · " + result.revoked + " revoked · " + (result.renewed || 0) + " renewed" :
+          change?.op === "map_group" ? "Mapping saved. Sync groups now or wait for the next refresh." : change ? "Access updated." : "";
       } catch (e) {
-        status.textContent = e.message === "409" ? "Sign in again if your session is older than five minutes. Access changed or assignments conflict. Refresh and check the current roles."
+        status.className = "error";
+        status.textContent = e.message === "409" ? "Refresh and check for conflicting assignments. Sign in again if your session is older than five minutes."
+          : e.message === "400" ? "Check the selected team, role, directory group or certificate details. Refresh before trying again."
+          : e.message === "401" ? "Sign in again as the owner to manage access."
           : "Could not verify access. Refresh before making another change.";
       } finally { reload.disabled = false; }
     }
@@ -450,5 +587,9 @@ window.ManagerSettings = (() => {
     }).catch(() => { status.textContent = "Could not load settings. Sign in with an owner account and try again."; });
     return dirty;
   }
-  return { render };
+  function access(out, helpers) {
+    teamCard(out,helpers,true);
+    policyCard(out,helpers);
+  }
+  return { render, access };
 })();
