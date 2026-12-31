@@ -109,6 +109,11 @@ pub enum Kind {
     Workboard,
     Gateway,
     Harness,
+    Runtime,
+    Acp,
+    Computer,
+    #[serde(rename = "chat-connector")]
+    ChatConnector,
     Forge,
     Skillstore,
     Hindsight,

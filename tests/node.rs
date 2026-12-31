@@ -174,9 +174,16 @@ fn docker_refuses_a_policy_writable_by_other_accounts() {
 }
 
 #[test]
-fn harness_and_forge_use_existing_inventory_without_implicit_controls() {
+fn inventory_only_products_do_not_gain_native_commands() {
     let request = json!({"op":"inventory","node":"east"});
-    for kind in ["harness", "forge"] {
+    for kind in [
+        "harness",
+        "forge",
+        "runtime",
+        "acp",
+        "computer",
+        "chat-connector",
+    ] {
         let policy = format!(
             "id='east'\n[[resource]]\nid='entry'\nkind='{kind}'\npath='/not-a-test-product-installation'\n"
         );

@@ -33,6 +33,7 @@
     router: "Model Router",
     gateway: "Gateway",
     harness: "Agent Harness",
+    runtime: "Other agent runtime",
     forge: "Agent Forge",
     workboard: "Workboard",
     skillstore: "Skillstore",
@@ -948,6 +949,29 @@
       if (current()) $("go").disabled = false;
     });
   }
+  function otherMachineLinks(machine, unit) {
+    const ids = new Set(agentIds(unit));
+    if (!ids.size) return [];
+    const section = box("profile-impact", el("strong", "Same agent IDs on other machines"));
+    const list = el("ul");
+    let unavailable = 0;
+    for (const other of fleet) {
+      if (other.id === machine.id) continue;
+      if (!other.online) {
+        unavailable++;
+        continue;
+      }
+      const linked = new Set();
+      for (const resource of other.resources) {
+        for (const id of agentIds(resource)) if (ids.has(id)) linked.add(id);
+      }
+      if (linked.size) list.append(el("li", `${machineLabel(other)} · ${sorted(linked).join(", ")}`));
+    }
+    if (!list.childElementCount && !unavailable) return [];
+    section.append(text("Matching IDs suggest related work. Only the selected service will change."), list);
+    if (unavailable) section.append(text(`Other machines with unknown inventory: ${unavailable}.`));
+    return [section];
+  }
   function registeredServiceImpact(m, unit) {
     const ids = [...new Set(unit.agents)];
     const section = box("profile-impact", el("strong", "Registered agent links on this machine"));
@@ -958,7 +982,7 @@
     const list = el("ul");
     for (const id of ids) {
       const resources = m.resources.filter((r) =>
-        r !== unit && ["home", "hermes", "openclaw"].includes(r.kind) &&
+        r !== unit && isProfile(r) &&
         r.presence !== "unconfigured" && agentIds(r).includes(id));
       const names = resources.slice(0, 4).map((r) => r.id).join(", ");
       const extra = resources.length > 4 ? ` and ${resources.length - 4} more` : "";
@@ -1046,6 +1070,7 @@
     }
     if (action !== "check")
       $("impactApps").append(
+        ...otherMachineLinks(m, r),
         text("Inventory cannot establish active jobs or every affected user."),
         nativeLinks(m.id, r.id, r, "Current application bindings"),
       );
@@ -1114,9 +1139,13 @@
   $("confirm").oncancel = cancelConfirmation;
   $("close").onclick = () => $("workspace").close();
   $("workspace").onclose = () => $("frame").replaceChildren();
+  function isProfile(r) {
+    return ["home", "hermes", "openclaw"].includes(r.kind) ||
+      (["harness", "runtime"].includes(r.kind) && r.presence !== "unconfigured");
+  }
   function agentIds(r) {
     if (r.agents.length) return r.agents;
-    return ["home", "hermes", "openclaw"].includes(r.kind) ? [r.id] : [];
+    return isProfile(r) ? [r.id] : [];
   }
   function serviceState(r) {
     if (!r.unit) return "No unit";
@@ -2333,6 +2362,27 @@
     else if (bindings.length)
       out.append(el("h2", "Registered applications"), box("row", ...bindings.map(launch)));
   }
+  function chatLinks(id, rows) {
+    if (!available.apps || loading.has("apps") || loading.has("fleet")) return [];
+    const targets = new Set(rows.filter(({ m, r }) =>
+      m.online && r.kind === "messaging" && r.agents.includes(id)
+    ).map(({ m, r }) => `${m.id}/${r.id}`));
+    const matches = apps.filter(app => targets.has(bindingKey(app)) &&
+      !absentBindings.has(bindingKey(app)) && !app.vault_login && !app.embed &&
+      new URL(app.url).pathname === "/");
+    return matches.map(app => {
+      const link = externalApplicationLink(app);
+      // A fleet grouping alone does not identify a chat inside Workspace.
+      const agent = app.chat_agents && Object.hasOwn(app.chat_agents, id) ? app.chat_agents[id] : null;
+      if (agent) link.hash = "agent-" + agent;
+      const action = agent ? "Open chat" : "Open Workspace";
+      const target = `${app.name} · ${app.node} / ${app.resource}`;
+      link.textContent = matches.length === 1 ? `${action} ↗` : `${action} · ${target} ↗`;
+      link.title = agent ? `${target} · ${agent}` : `${target} · Choose an agent in Messaging`;
+      link.setAttribute("aria-label", `${action} for ${id} · ${link.title}`);
+      return link;
+    });
+  }
   function renderAgent(out, grid, id) {
     const title = el("h2", `Agent: ${id}`);
     title.id = "agent-detail-title";
@@ -2341,7 +2391,7 @@
       btn("Back to agents", backToAgents, "back-button"),
       title,
       text(
-        "Exact logical ID across all machines. Home, Hermes and OpenClaw entries without declared agent IDs use their own resource ID. Grouping does not establish live routing or application health.",
+        "Exact logical ID across all machines. Home, Hermes, OpenClaw, Harness and other runtime profiles default to their resource ID. Grouping does not establish live routing or application health.",
       ),
     );
     if (!readAt) {
@@ -2354,6 +2404,8 @@
         `${offline.map(machineLabel).join(", ")}. Matching resources unknown.`,
       )));
     const rows = fleet.flatMap((m) => m.resources.filter((r) => agentIds(r).includes(id)).map((r) => ({ m, r, agentId: id })));
+    const links = chatLinks(id, rows);
+    if (links.length) out.append(box("row controls", ...links));
     paginate(rows, (page) => {
       const byMachine = new Map();
       for (const row of page) {
@@ -3429,12 +3481,12 @@
           box("item-identity", el("h3", id)),
           box("row item-kind", ...sorted(new Set(items.map(({ r }) => names[r.kind]))).map((name) => badge(name))),
           box("item-observations", el("small", `${number.format(items.length)} matching ${items.length === 1 ? "resource" : "resources"} across ${number.format(hostCount)} reporting ${hostCount === 1 ? "machine" : "machines"}`)),
-          box("row controls", inspect),
+          box("row controls", ...chatLinks(id, items), inspect),
         );
       })), "No matching agents reported.");
     } else if (tab === "Services") {
       const services = rows.filter(
-        ({ r }) => r.unit || !["home", "hermes", "openclaw"].includes(r.kind),
+        ({ r }) => r.unit || r.listening != null || !isProfile(r),
       );
       const filter = $("serviceState").value;
       const counts = ["Running", "Stopped", "Failed", "Unavailable", "Other"].map(

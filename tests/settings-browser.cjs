@@ -47,6 +47,7 @@ async function run() {
   await page.keyboard.press('Tab');
   assert.equal(await page.getByLabel('Component type', {exact:true}).evaluate(el => document.activeElement === el), true);
   await page.getByLabel('Component type', {exact:true}).selectOption('messaging');
+  await page.getByLabel('Logical agent ID (optional)', {exact:true}).fill('atlas');
   await page.getByLabel('Local TCP port (optional)', {exact:true}).fill('8787');
   await page.getByRole('button', {name:'Add local component', exact:true}).click();
   await page.getByText(/Component saved/).waitFor();
@@ -60,9 +61,13 @@ async function run() {
   await page.getByLabel('Application resource ID', {exact:true}).fill('chat');
   await page.getByLabel('Application name', {exact:true}).fill('Workspace');
   await page.getByLabel('Application URL', {exact:true}).fill('http://127.0.0.1:8787/');
+  await page.getByText('Add a Messaging chat shortcut (optional)').click();
+  assert.equal(await page.getByLabel('Manager agent ID').inputValue(), 'atlas');
+  await page.getByLabel('Workspace agent ID').fill('build');
   await page.getByRole('button', {name:'Add application', exact:true}).click();
   await page.getByText(/Application saved/).waitFor();
   assert.match(fs.readFileSync(path.join(root, 'fleet.toml'), 'utf8'), /name = "Workspace"/);
+  assert.match(fs.readFileSync(path.join(root, 'fleet.toml'), 'utf8'), /chat_agents = .+"atlas" = "build"/);
   if (process.env.MANAGER_SCREENSHOT) await page.screenshot({path:process.env.MANAGER_SCREENSHOT, fullPage:true});
   await page.getByLabel('New listener port', {exact:true}).fill('7899');
   await page.getByRole('button', {name:'Review port change', exact:true}).click();
@@ -80,9 +85,10 @@ async function run() {
   write('replacement.toml', show.text + '\n# CLI edit\n');
   execFileSync(bin, ['settings-save', root, 'fleet', path.join(root, 'replacement.toml'), '--expected-revision', show.revision, '--port', new URL(origin).port], {env});
   assert.match(fs.readFileSync(path.join(root, 'fleet.toml'), 'utf8'), /CLI edit/);
-  execFileSync(bin, ['settings-add-component', root, '--node', 'local', '--id', 'cli-chat', '--kind', 'messaging', '--port', '8788', '--console-port', new URL(origin).port], {env});
-  execFileSync(bin, ['settings-add-application', root, '--node', 'local', '--resource', 'cli-chat', '--name', 'CLI Workspace', '--url', 'http://127.0.0.1:8788/', '--console-port', new URL(origin).port], {env});
+  execFileSync(bin, ['settings-add-component', root, '--node', 'local', '--id', 'cli-chat', '--kind', 'messaging', '--agent', 'scout', '--port', '8788', '--console-port', new URL(origin).port], {env});
+  execFileSync(bin, ['settings-add-application', root, '--node', 'local', '--resource', 'cli-chat', '--name', 'CLI Workspace', '--chat-agent', 'scout', '--workspace-agent', 'review', '--url', 'http://127.0.0.1:8788/', '--console-port', new URL(origin).port], {env});
   assert.match(fs.readFileSync(path.join(root, 'fleet.toml'), 'utf8'), /CLI Workspace/);
+  assert.match(fs.readFileSync(path.join(root, 'fleet.toml'), 'utf8'), /chat_agents = .+"scout" = "review"/);
   assert.throws(() => execFileSync(bin, ['settings-add-component', root, '--node', 'local', '--id', 'cli-chat', '--kind', 'messaging', '--port', '8788'], {env, stdio:'pipe'}));
   assert.match(execFileSync(bin, ['settings-port-plan', '--port', '7899'], {env, encoding:'utf8'}), /127\.0\.0\.1:7899/);
   assert.deepEqual(errors, []);

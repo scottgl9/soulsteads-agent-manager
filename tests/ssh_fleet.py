@@ -324,6 +324,30 @@ def exercise(root):
             require(len(history) == 1 and all(history[0].get(k) == v for k, v in
                     dict(intent, outcome="passed").items()), "wrong local Activity receipt")
             require(calls.read_text() == "verify\n", "expected one credential-free native invocation")
+            # A remote runtime and its MCP link require no agent executable or new grant.
+            policy = root / "remote.toml"
+            original = policy.read_text()
+            policy.write_text(original + f"""
+[[resource]]
+id = 'external'
+kind = 'runtime'
+path = {quoted(root / "marker")}
+agents = ['atlas']
+[[resource]]
+id = 'notes'
+kind = 'mcp'
+mcp_transport = 'stdio'
+agents = ['atlas']
+""")
+            remote_row = api(url, token, "fleet")[1]
+            by_id = {item["id"]: item for item in remote_row["resources"]}
+            require(remote_row["online"] and set(by_id) == {"synthetic-home", "external", "notes"},
+                    "missing runtime or MCP registration over SSH")
+            require(by_id["external"]["kind"] == "runtime" and by_id["external"]["presence"] == "present"
+                    and by_id["notes"]["mcp_transport"] == "stdio"
+                    and all(by_id[key]["agents"] == ["atlas"] and not by_id[key]["actions"]
+                            for key in ("external", "notes")), "unexpected remote observations or grants")
+            policy.write_text(original)
             if "WORKBOARD_ARCHIVE" in os.environ:
                 exercise_workboard(root, manager, url, token)
         local, _ = fleet(url, token, remote_online=False)
