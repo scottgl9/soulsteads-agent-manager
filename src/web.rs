@@ -2136,7 +2136,10 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/fleet", get(inventory))
         .route("/api/storage", get(storage::overview))
         .route("/api/storage/{node}", axum::routing::post(storage::check))
-        .route("/api/storage/{node}/{volume}/history", get(storage::history))
+        .route(
+            "/api/storage/{node}/{volume}/history",
+            get(storage::history),
+        )
         .route("/api/hermes/{node}", get(discover_hermes))
         .route(
             "/api/hermes-plugins/{node}/{resource}",
