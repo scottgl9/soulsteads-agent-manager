@@ -19,13 +19,13 @@ from urllib.parse import urlsplit
 from router_login import ports
 
 
-def request(port, origin, access, path, *, vault=None, body=None, post=False):
+def request(port, origin, access, path, *, vault=None, body=None, post=False, timeout=15):
     headers = {"Host": urlsplit(origin).netloc, "Origin": origin,
                "Authorization": "Bearer " + access,
                "Content-Type": "application/json"}
     if vault:
         headers["X-Manager-Vault-Session"] = vault
-    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=15)
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
     try:
         conn.request("POST" if post or body is not None else "GET", path,
                      json.dumps(body) if body is not None else None, headers)
@@ -66,7 +66,18 @@ def service(binary, root, port, origin, access, *, proxied=False):
 
 
 def api(port, origin, access, path, status, **kwargs):
-    actual, csp, body = request(port, origin, access, "/api/" + path, **kwargs)
+    # Vault initialization and unlock perform passphrase cryptography in the
+    # unoptimized CI binary. Allow a bounded diagnostic window for these two
+    # fixture operations, without changing production or other request limits.
+    operation = (kwargs.get("body") or {}).get("op")
+    slow_vault = path == "vault" and operation in ("initialize", "unlock")
+    started = time.monotonic()
+    try:
+        actual, csp, body = request(port, origin, access, "/api/" + path,
+                                    timeout=60 if slow_vault else 15, **kwargs)
+    finally:
+        if slow_vault:
+            print(f"Vault fixture {operation} elapsed: {time.monotonic() - started:.2f}s", flush=True)
     assert actual == status, (path, actual, status)
     return csp, body
 
