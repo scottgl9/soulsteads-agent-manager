@@ -100,6 +100,7 @@ To set up the persistent user service, use the first Bash command above or [star
 - [View or disable plugins for an enrolled Hermes profile](docs/operations.md#view-or-disable-a-hermes-plugin)
 - [Back up discovered Hermes skills to private Skillstore](docs/skillstore-backup.md)
 - <a id="connect-native-applications"></a>[Open Agent Messaging chat and other apps](docs/operations.md#connect-native-applications)
+- [Build a dashboard and connect widget sources](docs/widgets.md)
 - [Import a Hermes profile or back up an Agent Home](docs/recovery.md)
 - <a id="development-checks"></a>[Run development checks](docs/operations.md#development-checks)
 

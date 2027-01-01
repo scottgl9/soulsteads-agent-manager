@@ -296,14 +296,13 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
                 tx.execute("UPDATE accounts SET factors=NULL WHERE id=$1", &[&id]).await?;
             }
             "password_reset" => {
-                if tx
+                let updated = tx
                     .execute(
                         "UPDATE accounts SET password_hash=$2 WHERE id=$1 AND password_hash IS NOT NULL",
                         &[&id, &password],
                     )
-                    .await?
-                    != 1
-                {
+                    .await?;
+                if updated != 1 {
                     return Err(Error::Invalid);
                 }
             }
