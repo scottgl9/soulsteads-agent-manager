@@ -8,6 +8,7 @@ mod product_storage;
 mod skillstore_backup;
 mod storage;
 mod team;
+mod widgets;
 use crate::{
     disk::Store as StorageStore,
     messaging_artifact::NativeProduct,
@@ -1331,6 +1332,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let protected_write = !matches!(req.method().as_str(), "GET" | "HEAD")
         && (owner_session
             || path.starts_with("/api/owner/")
+            || path == "/api/widgets"
             || path == "/api/vault"
             || path.starts_with("/api/skillstore-backup/")
             || path.starts_with("/api/messaging-install/")
@@ -2168,6 +2170,28 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route(
             "/api/remote-node-plan",
             post(remote_node_plan).layer(DefaultBodyLimit::max(4096)),
+        )
+        .route(
+            "/api/widgets",
+            post(widgets::exchange).layer(DefaultBodyLimit::max(32768)),
+        )
+        .route(
+            "/dashboard.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/dashboard.js"),
+                )
+            }),
+        )
+        .route(
+            "/dashboard.css",
+            get(|| async {
+                (
+                    [("content-type", "text/css; charset=utf-8")],
+                    include_str!("../web/dashboard.css"),
+                )
+            }),
         )
         .route("/api/apps", get(app_login::list))
         .route("/api/app-login/{node}/{resource}", post(app_login::issue))

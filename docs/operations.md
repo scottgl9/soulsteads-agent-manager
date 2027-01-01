@@ -339,7 +339,95 @@ To load the updated machine registrations, wait for pending work to finish befor
 
 `[[app]]` entries bind **browser-reachable** URLs to machine and resource IDs. They also appear independently in Applications, even when the node helper is unavailable. Use a canonical HTTPS URL (or HTTP on loopback), no credentials, query parameters or fragments. An app opens in a new tab by default. Opt in to inline access with `embed = true` only if the app permits framing and has a separate origin. This does not proxy traffic or share Manager credentials. Sign out of native applications separately. Closing a frame may discard unsent drafts.
 
+#### Add an application widget to an agent
+
+In **Settings → Connect an application**, select the machine and resource
+by entering their exact IDs. Supply a name and the URL you use to open
+the application in your browser. Keep **New tab** selected for Messaging,
+Workboard, Forge, Gateway, Skillstore, Model Router and Agent Computer.
+Their current web interfaces block framing.
+
+For example, to link a shared board to `atlas`, include `atlas` in
+`agents` on the board's resource in the node policy. Bind the application's
+browser address in Manager. Replace these example values with your own.
+
+```toml
+[[app]]
+node = "studio"
+resource = "shared-board"
+name = "Project board"
+url = "https://board.example.org/"
+embed = false
+```
+
+Reload Manager after saving. Open **Agents → Inspect agent → Linked
+applications**. Each widget shows the target machine, resource, origin and
+available observations such as the service state or TCP check. Refresh
+collects inventory without loading the web pages. These checks cannot
+confirm application sign-in or readiness. A missing or offline machine
+loses its shortcuts. Use **Applications** to review registrations separately.
+
+For a trusted app on a separate origin that explicitly allows Manager to
+frame it, choose **Manager frame and new tab** or use `--embed` with
+`settings-add-application`. In the fleet file this sets `embed = true`.
+Choose **View in Manager** to load the sandboxed frame. Check the displayed
+origin before signing in. If the page blocks embedding or the browser
+restricts its cookies, choose **Open in new tab**. Leave the app's security
+headers in place. Close the viewer to unload it.
+
+#### Register Messaging
+
 **Agent Messaging: Private Workspace (recommended for v0.7.0 and v0.8.0).** Configure and verify the Workspace in Messaging first, using the [v0.7.0 stable guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.7.0/docs/PRIVATE-WORKSPACE.md) or the [v0.8.0 prerelease guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.8.0/docs/PRIVATE-WORKSPACE.md) for the version you installed. Register its actual browser-reachable Workspace URL, not a health endpoint, in `[[app]]` with `embed = false`. Open the registered application in a new tab and sign in inside Messaging. Manager is not a proxy or identity provider for Workspace. Keep independent Workspace installations on different origins, and follow the corresponding guide for private remote access and sign-in.
+
+#### Open an agent's current chat from Agents
+
+Use a Manager build with `chat_agents` and a compatible Messaging build
+with `#agent-` links ([Messaging #407](https://github.com/soulsteads/soulsteads-agent-messaging/pull/407)).
+Messaging v0.9.1 requires opening Workspace instead.
+In **Settings**, add a Messaging component with a logical agent ID.
+Select **Continue to application** and enter the browser-reachable
+Workspace root URL. Use a private HTTPS URL when the browser is on a
+different machine. Expand **Add a Messaging chat shortcut**, confirm the
+Manager agent ID, enter the corresponding Workspace agent ID and choose
+**Add application**.
+
+To add the same binding from the CLI for an already enrolled component,
+include both `--chat-agent atlas` and `--workspace-agent build` in
+`settings-add-application`. To preview a new or remote registration
+without saving it, use **Setup → Register machine or component → Messaging**.
+
+For an existing resource, edit the existing entries. Here the node policy
+on `studio` links two agents to one Messaging instance.
+
+```toml
+[[resource]]
+id = "chat"
+kind = "messaging"
+path = "/srv/messaging/workspace.json"
+agents = ["atlas", "scout"]
+```
+
+In Manager's `fleet.toml`, map those logical IDs to exact Workspace agent IDs.
+
+```toml
+[[app]]
+node = "studio"
+resource = "chat"
+name = "Team Workspace"
+url = "https://chat.example.org/"
+embed = false
+chat_agents = { atlas = "build", scout = "research" }
+```
+
+After reloading the fleet configuration, open **Agents → atlas → Open chat**.
+Messaging opens the current `build` chat in a new tab and handles sign-in.
+Check the agent name before sending a message. Each matching Workspace gets
+its own link. Links require a reporting machine and an exact Messaging
+resource and application binding.
+
+With older Messaging builds, leave out `chat_agents` and use **Open Workspace**
+to choose the agent there. Removing the mapping restores this behavior
+without changing any chat. Manager never needs a session ID or chat history.
 
 **Legacy web connector (v0.7.0 only).** If you still use the separate old web chat, follow the [v0.7.0 web connector guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.7.0/docs/WEB.md) for its standalone `/chat` page and widget. For a remote loopback listener, use a separately authorized dedicated port forward and configure Messaging's allowed origins to include the exact chat page origin. Never expose unauthenticated chat to the network. Native permissions, origin isolation, browser cookie policy and framing restrictions still apply. Messaging v0.8.0 removes the legacy listener, `/chat`, widget and raw WebSocket endpoint. Follow its [retirement guide](https://github.com/soulsteads/soulsteads-agent-messaging/blob/v0.8.0/docs/WEB.md) before upgrading; legacy chat history is not imported into Workspace.
 
@@ -382,6 +470,50 @@ printf '%s' '{"op":"inventory","node":"east"}' | "$manager" node manager-state/n
 The installer’s `kind = "manager"` resource is a port-only probe. It accepts no profile path, unit, CLI, action grant or agent links. For other kinds, use the options below.
 
 Upgrade Manager and the target helper before registering `kind = "harness"` or `kind = "forge"`. These kinds use the same file, TCP, and opt-in systemd controls as other registered services; they add no native CLI execution.
+
+### Link a runtime to services on other machines
+
+Update the console and node helper together before using the new resource
+kinds. For a runtime without a dedicated adapter, select **Other agent
+runtime** in Setup or add a `runtime` entry with its exact config file.
+Use the existing `hermes`, `openclaw` or `harness` kind for those runtimes.
+For example, on the agent machine add the following to its private policy.
+
+```toml
+[[resource]]
+id = "reviewer"
+kind = "runtime"
+path = "/srv/reviewer/profile.json"
+agents = ["atlas"]
+```
+
+On the machine running a shared service, list each user of that service.
+
+```toml
+[[resource]]
+id = "shared-models"
+kind = "router"
+path = "/srv/inference/policy.yaml"
+agents = ["atlas", "scout"]
+```
+
+Refresh **Agents** and inspect **atlas**. Both machines should appear.
+A Harness or other runtime file without explicit agent links uses its
+resource ID as the logical agent ID. For shared resources, use explicit
+IDs across the fleet. Choose distinct IDs for unrelated agents.
+
+Service confirmation shows matching IDs on other reporting machines,
+including machines outside the current view filter. Unavailable machines
+remain unknown. These links help identify people to contact before a
+restart. They cannot establish active use or authorize another action.
+
+Use `acp`, `computer` or `chat-connector` for an ACP server, Agent Computer
+or a connector deployment. Register only a file, unit or local port that
+actually exists in your deployment. These kinds and `runtime` use ordinary
+observations and explicit service controls. They have no native CLI checks.
+See [MCP Registry](mcp-registry.md) to register a tool server separately.
+
+### Resource fields
 
 Declare one to 128 resources. Use unique short IDs (letters, numbers, dots, underscores, dashes; begin with a letter or number). `agents` are optional logical group IDs, not permissions. Set one or more of:
 

@@ -1,0 +1,36 @@
+.widgets { display: grid; gap: 14px; min-width: 0; }
+.widget-bar { justify-content: space-between; }
+.widgets select, .widgets input, .widgets textarea { max-width: 100%; min-width: 0; }
+.widgets .row { min-width: 0; max-width: 100%; }
+.widget-grid { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.widget { min-width: 0; border-radius: 14px; border: 1px solid var(--line); background: var(--surface); overflow-wrap: anywhere; }
+.widget.wide { grid-column: 1 / -1; }
+.widget-head { border-bottom: 1px solid var(--line); padding: 14px 16px; }
+.widget-head h2 { font-size: 1.05rem; margin: 0; }
+.widget-actions { padding-top: 10px; }
+.widget-body { padding: 16px; display: grid; gap: 10px; max-height: 34rem; overflow: auto; }
+.widget-body > *, .widget-line > * { min-width: 0; }
+.widget-body p { margin: 0; }
+.widget-stats { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 7rem), 1fr)); gap: 8px; }
+.widget-stat { background: var(--subtle); padding: 10px; border-radius: 8px; display: grid; gap: 3px; }
+.widget-stat strong { color: var(--accent); font-size: 1.2rem; }
+.widget-label { display: grid; gap: 3px; flex: 1 1 10rem; }
+.widget-line { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 7px 0; }
+.widget-line + .widget-line { border-top: 1px solid var(--line); }
+.widget-body .badge { white-space: normal; max-width: 100%; }
+.widget-source { padding-top: 4px; color: var(--accent); }
+.widget-source small { flex: 1 1 auto; }
+.widget-results { max-height: 18rem; overflow: auto; }
+.widget-results img { width: 100%; object-fit: contain; }
+.widget-turn { margin-bottom: 12px; }
+.widget-turn p { white-space: pre-wrap; margin: 3px 0 8px; }
+.widget-turn p:first-of-type { background: var(--selected); border-radius: 8px; padding: 8px; }
+.widget-compose { display: flex; align-items: end; gap: 8px; }
+.widget-compose textarea { flex: 1; resize: vertical; min-height: 4rem; }
+@media (max-width: 960px) {
+  .widget-grid { grid-template-columns: minmax(0, 1fr); }
+  .widget-bar > select { width: 100%; }
+}
+.widget-columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(15rem,100%), 1fr)); gap: 8px; }
+.widget-column { min-width: 0; border-top: 2px solid var(--accent); padding-top: 8px; }
+.widget-steps { flex: 1 1 100%; padding-inline-start: 12px; border-inline-start: 2px solid var(--line); }

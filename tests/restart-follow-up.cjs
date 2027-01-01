@@ -24,7 +24,12 @@ const noControl = { ...before, id: "read-only-chat", unit: "read-only-chat.servi
 const noObservation = { ...noControl, id: "unavailable-chat", unit: "unavailable-chat.service", service: null, actions: [] };
 const machine = (resources) => [
   { id: "lab", hostname: "lab.example.test", group: "demo", transport: "local", online: true, resources: [...resources, noControl, noObservation] },
-  { id: "east", hostname: "east.example.test", group: "demo", transport: "ssh", online: true, resources: [{ ...before, id: "east-chat" }] },
+  { id: "east", hostname: "east.example.test", group: "demo", transport: "ssh", online: true, resources: [
+    { ...base, id: "atlas", kind: "harness", presence: "present" },
+    { ...base, id: "external", kind: "runtime", presence: "present", agents: ["scout", "other"] },
+    { ...base, id: "east-chat", kind: "messaging", agents: ["atlas"] },
+  ] },
+  { id: "offline", transport: "ssh", online: false, resources: [] },
 ];
 
 async function exercise(browser, url, key, width) {
@@ -114,7 +119,9 @@ async function exercise(browser, url, key, width) {
   await restart();
   await expectText(dialog, "atlas · atlas-home");
   await expectText(dialog, "scout · No registered profile in inventory");
-  assert.doesNotMatch(await dialog.innerText(), /unrelated-profile/);
+  await expectText(dialog, "east.example.test · atlas, scout");
+  await expectText(dialog, "Other machines with unknown inventory: 1.");
+  assert.doesNotMatch(await dialog.innerText(), /unrelated-profile|east-chat|external/);
   await button("Cancel").click();
   assert.equal(calls, 0);
   assert.equal(await panel.isVisible(), false);

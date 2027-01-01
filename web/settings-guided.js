@@ -126,7 +126,7 @@ window.ManagerSettingsGuided = (() => {
     const kindLabel = el("label", "Component type");
     const kind = el("select");
     kind.setAttribute("aria-label", "Component type");
-    for (const [value, label] of [["hermes", "Hermes profile"], ["home", "Agent Home"], ["messaging", "Messaging"], ["workboard", "Workboard"], ["router", "Model Router"], ["openclaw", "OpenClaw"], ["harness", "Agent Harness"], ["gateway", "Gateway"], ["forge", "Forge"], ["skillstore", "Skillstore"], ["hindsight", "Hindsight"]]) kind.add(new Option(label, value));
+    for (const [value, label] of [["hermes", "Hermes profile"], ["home", "Agent Home"], ["messaging", "Messaging"], ["workboard", "Workboard"], ["router", "Model Router"], ["openclaw", "OpenClaw"], ["harness", "Agent Harness"], ["runtime", "Other agent runtime"], ["acp", "ACP"], ["computer", "Agent Computer"], ["chat-connector", "Chat Connector"], ["gateway", "Gateway"], ["forge", "Forge"], ["skillstore", "Skillstore"], ["hindsight", "Hindsight"]]) kind.add(new Option(label, value));
     kind.value = "messaging";
     kindLabel.append(kind);
     const [pathLabel, path] = field("Existing absolute path (optional)");
@@ -157,7 +157,13 @@ window.ManagerSettingsGuided = (() => {
           continueButton.hidden = false;
           machine.value = node.value.slice(5);
           binding.value = resource.value;
+          display.value = "tab";
+          frameHint.hidden = true;
+          chat.open = false;
+          logical.value = "";
+          workspace.value = "";
           if (kind.value === "messaging") {
+            logical.value = agent.value;
             if (!name.value) name.value = "Workspace";
             if (port.value && !url.value) url.value = `http://127.0.0.1:${port.value}/`;
           }
@@ -169,6 +175,21 @@ window.ManagerSettingsGuided = (() => {
     const [bindingLabel, binding] = field("Application resource ID");
     const [nameLabel, name] = field("Application name");
     const [urlLabel, url] = field("Application URL", "url");
+    const displayLabel = el("label", "Open application in");
+    const display = el("select");
+    display.setAttribute("aria-label", "Open application in");
+    display.add(new Option("New tab", "tab"));
+    display.add(new Option("Manager frame and new tab", "frame"));
+    displayLabel.append(display);
+    const frameHint = text("Only frame a trusted, separate origin that permits embedding. Soulsteads dashboards and Workspace require a new tab. Browser privacy settings can prevent sign-in inside a frame.");
+    frameHint.hidden = true;
+    display.onchange = () => { frameHint.hidden = display.value !== "frame"; };
+    const chat = el("details");
+    const [logicalLabel, logical] = field("Manager agent ID");
+    const [workspaceLabel, workspace] = field("Workspace agent ID");
+    chat.append(el("summary", "Add a Messaging chat shortcut (optional)"),
+      text("Match a logical ID on this resource to a Workspace agent. Use the Workspace root URL. Leave the Workspace ID blank to choose the chat after opening Messaging."),
+      logicalLabel, workspaceLabel);
     const addApp = btn("Add application", async () => {
       let target;
       try { target = new URL(url.value); } catch { /* validation below */ }
@@ -177,8 +198,20 @@ window.ManagerSettingsGuided = (() => {
         applicationStatus.textContent = "Enter valid machine and resource IDs, a name, and an HTTP or HTTPS application URL without credentials, query or fragment.";
         return;
       }
+      if (display.value === "frame" && workspace.value) {
+        applicationStatus.textContent = "Choose New tab for a Messaging chat shortcut.";
+        display.focus();
+        return;
+      }
+      if (workspace.value && (!idValid(logical.value) || target.pathname !== "/" ||
+          !/^[a-z0-9][a-z0-9-]{0,63}$/.test(workspace.value))) {
+        applicationStatus.textContent = "Check both agent IDs and the Workspace root URL.";
+        chat.open = true;
+        return;
+      }
+      const shortcut = workspace.value ? { chat_agent: logical.value, workspace_agent: workspace.value } : {};
       addApp.disabled = true;
-      try { await append("application", { node: machine.value, resource: binding.value, name: name.value, url: url.value }, "fleet", "Application saved. Restart Manager after pending actions finish to load the binding.", applicationStatus); }
+      try { await append("application", { node: machine.value, resource: binding.value, name: name.value, url: url.value, embed: display.value === "frame", ...shortcut }, "fleet", "Application saved. Restart Manager after pending actions finish to load the binding.", applicationStatus); }
       finally { addApp.disabled = false; }
     }, "primary");
     const messagingGuide = el("a", "Set up Messaging Workspace");
@@ -186,7 +219,7 @@ window.ManagerSettingsGuided = (() => {
     messagingGuide.target = "_blank";
     messagingGuide.rel = "noopener noreferrer";
     componentCard.append(el("h2", "Add a local component"), text("Register an existing component for observation. This does not install, start, or grant control over it."), messagingGuide, nodeLabel, resourceLabel, kindLabel, pathLabel, portLabel, agentLabel, box("row", addResource, continueButton), componentStatus);
-    applicationCard.append(applicationHeading, text("Bind an existing application's URL to its registered resource. Use an address reachable from your browser, especially when connecting remotely. The application keeps its own sign-in and settings."), machineLabel, bindingLabel, nameLabel, urlLabel, addApp, applicationStatus);
+    applicationCard.append(applicationHeading, text("Bind an existing application's URL to its registered resource. Use an address reachable from your browser, especially when connecting remotely. The application keeps its own sign-in and settings."), machineLabel, bindingLabel, nameLabel, urlLabel, displayLabel, frameHint, chat, addApp, applicationStatus);
     out.append(componentCard, applicationCard);
     api("settings").then(names => {
       dockerSettings(out, { api, el, text, box, btn, dirty, refresh }, names);
