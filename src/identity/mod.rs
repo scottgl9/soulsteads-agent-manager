@@ -324,8 +324,10 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
                 .await?;
             }
             "reset_factors" => {
-                tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id]).await?;
-                tx.execute("UPDATE accounts SET factors=NULL WHERE id=$1", &[&id]).await?;
+                tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id])
+                    .await?;
+                tx.execute("UPDATE accounts SET factors=NULL WHERE id=$1", &[&id])
+                    .await?;
             }
             "password_reset" => {
                 let updated = tx
