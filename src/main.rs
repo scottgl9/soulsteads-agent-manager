@@ -35,6 +35,7 @@ mod hermes;
 mod hermes_plugins;
 mod hermes_skillstore_plugin;
 mod hindsight;
+mod identity;
 mod journal;
 mod manager_preferences;
 #[rustfmt::skip]
@@ -105,6 +106,8 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Manage accounts and roles for an opt-in team installation.
+    Team(identity::Args),
     /// Open the optional native Manager desktop app.
     App {
         #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
@@ -393,6 +396,7 @@ enum RemoteInstallCommand {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     match Cli::parse().command {
+        Command::Team(args) => identity::run(args).await?,
         Command::App { port, open_setup } => {
             #[cfg(target_os = "linux")]
             manager_app::launch(port, open_setup)?;

@@ -23,6 +23,8 @@ Agent Manager gives you one console to see your machines, agents and services. S
 
 ## Protect access and data
 
+- [Set up managed accounts and role-based access](team-access.md).
+- [Integrate a managed product with Manager sign-in](managed-sign-in.md).
 - [Manage credentials in Vault](vault.md), including individual SSH approvals.
 - [Install the disabled Skillstore plugin in a Hermes profile](hermes-skillstore-plugin.md).
 - [Back up Hermes skills to a private Skillstore](skillstore-backup.md).

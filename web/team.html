@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Team access · Agent Manager</title>
+  <link rel="icon" href="/mark.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/team.js"></script>
+</head>
+<body>
+  <main id="login">
+    <form id="signin">
+      <div class="identity">
+        <img class="mark" src="/mark.svg" width="48" height="48" alt="">
+        <div><p class="kicker">Soulsteads</p><h1>Agent Manager</h1></div>
+      </div>
+      <h2 class="signin-heading">Team sign-in</h2>
+      <p class="signin-intro">Use your assigned username and password.</p>
+      <div><label for="username">Username</label><input id="username" autocomplete="username" maxlength="48" required></div>
+      <div><label for="password">Password</label><input id="password" type="password" autocomplete="current-password" maxlength="512" required></div>
+      <p id="problem" role="alert"></p>
+      <button id="submit" class="primary">Sign in</button>
+      <!-- google -->
+      <p class="signin-help"><a href="/">Owner sign-in</a></p>
+    </form>
+  </main>
+  <main class="team-page" id="team-workspace" hidden>
+    <header class="page-header">
+      <div class="identity">
+        <img class="mark" src="/mark.svg" width="42" height="42" alt="">
+        <div><p class="kicker">Agent Manager · Team access</p><h1>My resources</h1></div>
+      </div>
+      <div class="row"><strong id="account"></strong><button id="refresh">Refresh</button><button id="exit">Sign out</button></div>
+    </header>
+    <p role="status" id="message"></p>
+    <section id="resources" aria-label="Assigned resources"></section>
+  </main>
+</body>
+</html>

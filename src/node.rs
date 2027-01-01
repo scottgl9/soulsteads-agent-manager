@@ -1,6 +1,7 @@
 mod http_health;
 pub(crate) mod messaging_activation;
 pub(crate) mod product_config;
+pub(crate) mod team;
 pub(crate) mod workboard_install;
 
 #[cfg(target_os = "linux")]

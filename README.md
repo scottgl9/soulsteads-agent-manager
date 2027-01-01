@@ -90,6 +90,7 @@ To set up the persistent user service, use the first Bash command above or [star
 
 ## Guides
 
+- [Set up team roles with PostgreSQL or OpenLDAP](docs/team-access.md) · [Active Directory and Google](docs/federated-login.md) · [Manage sign-in across products](docs/managed-products.md)
 - <a id="additional-machines"></a>[Connect another machine over SSH](docs/operations.md#additional-machines)
 - <a id="node-helper"></a>[Choose which profiles and services to manage](docs/operations.md#node-helper)
 - [Observe and control enrolled Docker containers](docs/containers.md)

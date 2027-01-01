@@ -7,6 +7,7 @@ mod product_config;
 mod product_storage;
 mod skillstore_backup;
 mod storage;
+mod team;
 mod widgets;
 use crate::{
     disk::Store as StorageStore,
@@ -74,6 +75,7 @@ impl Shared {
 }
 
 struct Shared {
+    team: Option<crate::identity::Service>,
     paths: ManagerPaths,
     current_fleet: std::sync::Mutex<Arc<Fleet>>,
     host: String,
@@ -1090,6 +1092,9 @@ async fn owner_status(
 ) -> Result<Json<Value>, Code> {
     let setup = owner::setup(app.paths.state()).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let mut result = json!({"mode": setup});
+    if app.team.is_some() && setup == owner::Setup::Account {
+        result["team_access"] = json!(true);
+    }
     if setup == owner::Setup::Enrollment
         && app.local_registration.as_ref().is_some_and(|r| r.pending())
     {
@@ -1300,6 +1305,17 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let same_origin = h.get("origin").is_some_and(|v| v == app.origin.as_str());
     let path = req.uri().path();
     let ui_entry = path == "/";
+    // Nothing outside these two method/path pairs accepts a team credential.
+    let team_request = app.team.is_some()
+        && req.method() == "POST"
+        && matches!(path, "/api/team" | "/api/team/login");
+    let product_request = app.team.as_ref().is_some_and(|s| s.has_products())
+        && !app.direct_console
+        && req.method() == "POST"
+        && matches!(
+            path,
+            "/api/identity/token" | "/api/identity/introspect" | "/api/identity/revoke"
+        );
     let owner_public = matches!(
         (req.method().as_str(), path),
         ("GET", "/api/owner")
@@ -1355,6 +1371,32 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
                 || ((h.contains_key("origin") || protected_write) && !same_origin)))
     {
         Code::FORBIDDEN.into_response()
+    } else if product_request {
+        if [
+            "origin",
+            "cookie",
+            "authorization",
+            "sec-fetch-site",
+            "x-soulsteads-desktop",
+            vault::SESSION_HEADER,
+        ]
+        .iter()
+        .any(|k| h.contains_key(*k))
+        {
+            Code::FORBIDDEN.into_response()
+        } else {
+            next.run(req).await
+        }
+    } else if team_request {
+        if !same_origin
+            || h.contains_key(vault::SESSION_HEADER)
+            || h.contains_key("x-soulsteads-desktop")
+            || h.get_all("authorization").iter().count() > 1
+        {
+            Code::FORBIDDEN.into_response()
+        } else {
+            next.run(req).await
+        }
     } else if path.starts_with("/api/") && !(owner_public || owner_session || legacy_allowed) {
         Code::UNAUTHORIZED.into_response()
     } else {
@@ -1829,12 +1871,31 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
     };
     check_origins(&fleet, &console)?;
     let host = console_host(&console);
+    let team = crate::identity::Service::configured(paths.state())?;
+    ensure!(
+        !direct_console
+            || !team
+                .as_ref()
+                .is_some_and(|s| s.has_products() || s.google_enabled()),
+        "Google or managed product sign-in requires SOULSTEADS_MANAGER_HTTPS_ORIGIN"
+    );
+    if let Some(service) = &team {
+        service.check_product_hosts(&console)?;
+    }
+    let journal = crate::journal::Journal::open(paths.state())?;
+    let team_routes = if team.is_some() {
+        journal.enable_teams()?;
+        team::routes()
+    } else {
+        Router::new()
+    };
     let app = Arc::new(Shared {
+        team,
         csp: app_login::csp(&fleet, direct_console)?,
         direct_console,
         #[cfg(feature = "vault")]
         app_launches: Semaphore::new(2),
-        journal: std::sync::Mutex::new(crate::journal::Journal::open(paths.state())?),
+        journal: std::sync::Mutex::new(journal),
         storage: std::sync::Mutex::new(StorageStore::new(paths.state())),
         storage_checks: Semaphore::new(8),
         storage_nodes: (0..crate::transport::MAX_MACHINES)
@@ -1908,6 +1969,7 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
             post(open_setup).layer(DefaultBodyLimit::max(4096)),
         )
         .merge(owner_api)
+        .merge(team_routes)
         .route(
             "/",
             get(|| async { axum::response::Html(include_str!("../web/index.html")) }),

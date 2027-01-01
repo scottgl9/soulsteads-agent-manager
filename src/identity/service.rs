@@ -1,0 +1,642 @@
+use super::{Config, Error, Result, event, invalidate, name};
+use crate::transport::Fleet;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use tokio::{sync::Semaphore, time::timeout};
+use tokio_postgres::{Client, Transaction};
+use uuid::Uuid;
+
+pub(crate) struct Service {
+    pub(super) cfg: Config,
+    pub(super) flows: super::google::Flows,
+    dummy_hash: String,
+    slots: Semaphore,
+    // Reuse authenticated connections, never an authorization decision.
+    // Only completed, non-transactional introspections return a connection.
+    idle_checks: Mutex<Vec<(Instant, Client)>>,
+    pub(super) auth: Arc<Semaphore>,
+    attempts: Mutex<Attempts>,
+}
+#[derive(Default)]
+struct Attempts {
+    window: Option<Instant>,
+    names: HashMap<String, u8>,
+    total: u16,
+}
+impl Attempts {
+    fn allow(&mut self, username: &str) -> bool {
+        if self
+            .window
+            .is_none_or(|at| at.elapsed() >= Duration::from_secs(60))
+        {
+            *self = Self {
+                window: Some(Instant::now()),
+                ..Default::default()
+            };
+        }
+        if self.total >= 120 {
+            return false;
+        }
+        self.total += 1;
+        let attempts = self.names.entry(username.to_owned()).or_default();
+        *attempts += 1;
+        *attempts <= 10
+    }
+}
+
+#[derive(Deserialize, Serialize, clap::ValueEnum, Clone, Copy, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum Role {
+    Viewer,
+    Member,
+    Auditor,
+    Operator,
+}
+impl Role {
+    fn code(self) -> &'static str {
+        match self {
+            Self::Member => "member",
+            Self::Viewer => "viewer",
+            Self::Auditor => "auditor",
+            Self::Operator => "operator",
+        }
+    }
+}
+#[derive(Serialize, PartialEq, Eq)]
+pub(crate) struct Binding {
+    pub id: String,
+    pub account: String,
+    pub team: String,
+    pub scope: String,
+    pub role: Role,
+    pub policy: String,
+}
+pub(crate) struct Principal {
+    pub id: String,
+    pub username: String,
+    pub bindings: Vec<Binding>,
+}
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub(crate) enum Change {
+    Grant {
+        account: Uuid,
+        team: String,
+        scope: String,
+        role: Role,
+        policy: String,
+    },
+    Revoke {
+        binding: Uuid,
+    },
+    SetRole {
+        binding: Uuid,
+        role: Role,
+    },
+    RevokeSessions {
+        account: Uuid,
+    },
+    SetEnabled {
+        account: Uuid,
+        enabled: bool,
+    },
+}
+
+impl Service {
+    pub fn configured(root: &std::path::Path) -> anyhow::Result<Option<Self>> {
+        let path = root.join("team-access.json");
+        if let Err(e) = path.symlink_metadata()
+            && e.kind() == std::io::ErrorKind::NotFound
+        {
+            return Ok(None);
+        }
+        Config::read(&path)
+            .and_then(Self::new)
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("invalid private team-access.json"))
+    }
+    pub(super) fn new(cfg: Config) -> Result<Self> {
+        let dummy_hash = crate::owner::hash_password(&Uuid::new_v4().to_string())
+            .map_err(|_| Error::Unavailable)?;
+        Ok(Self {
+            cfg,
+            flows: Default::default(),
+            dummy_hash,
+            slots: Semaphore::new(12),
+            idle_checks: Mutex::default(),
+            auth: Arc::new(Semaphore::new(3)),
+            attempts: Mutex::default(),
+        })
+    }
+    pub fn audience(&self) -> &str {
+        &self.cfg.audience
+    }
+    pub(super) async fn client(&self) -> Result<(tokio::sync::SemaphorePermit<'_>, Client)> {
+        let permit = self.slots.try_acquire().map_err(|_| Error::Busy)?;
+        let cached = {
+            let mut idle = self.idle_checks.lock().map_err(|_| Error::Unavailable)?;
+            idle.retain(|(at, db)| at.elapsed() < Duration::from_secs(60) && !db.is_closed());
+            idle.pop()
+        };
+        let client = if let Some((_, client)) = cached {
+            Config::verify_role(&client).await?;
+            client
+        } else {
+            self.cfg.connect().await?
+        };
+        self.cfg.check_store(&client).await?;
+        Ok((permit, client))
+    }
+    pub(super) fn finish_check(&self, db: Client) {
+        if let Ok(mut idle) = self.idle_checks.lock()
+            && idle.len() < 12
+        {
+            idle.push((Instant::now(), db));
+        }
+    }
+    pub async fn refused(&self, account: &str, event_name: &str) -> Result<()> {
+        let (_permit, mut client) = self.client().await?;
+        let tx = client.transaction().await?;
+        event(&tx, &self.cfg, account, event_name, Some(account)).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+    pub async fn logout(&self, token: &str) -> Result<()> {
+        let (_permit, mut client) = self.client().await?;
+        let tx = client.transaction().await?;
+        let deleted = tx
+            .query_opt(
+                "DELETE FROM sessions WHERE digest=$1 AND audience=$2 RETURNING account",
+                &[&digest(token)?, &self.cfg.audience],
+            )
+            .await?;
+        if let Some(row) = deleted {
+            let account: String = row.try_get(0)?;
+            event(&tx, &self.cfg, &account, "logout", Some(&account)).await?;
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+    pub(super) fn policy(&self, fleet: &Fleet, scope: &str, role: Role) -> Result<String> {
+        if role == Role::Member {
+            return self
+                .cfg
+                .applications
+                .iter()
+                .find(|a| a.scope() == scope)
+                .map(|a| a.policy())
+                .ok_or(Error::Invalid);
+        }
+        let target = crate::node::team::target(fleet, scope).map_err(|_| Error::Invalid)?;
+        if role == Role::Operator && !target.control {
+            return Err(Error::Invalid);
+        }
+        Ok(target.policy)
+    }
+    pub fn check_product_hosts(&self, origin: &url::Url) -> anyhow::Result<()> {
+        for app in &self.cfg.applications {
+            let redirect = url::Url::parse(&app.redirect_uri)?;
+            anyhow::ensure!(
+                redirect.host_str() != origin.host_str(),
+                "managed applications must use a different hostname from Manager"
+            );
+        }
+        Ok(())
+    }
+    pub fn google_enabled(&self) -> bool {
+        self.cfg.google.is_some()
+    }
+    pub fn has_products(&self) -> bool {
+        !self.cfg.applications.is_empty()
+    }
+    pub async fn list(&self, fleet: &Fleet) -> Result<Value> {
+        let (_permit, client) = self.client().await?;
+        let users = client
+            .query(
+                "SELECT a.id,a.username,a.enabled,
+                    (SELECT count(*) FROM sessions s WHERE s.account=a.id AND s.audience=$1
+                     AND s.provider_tag=$2 AND s.revision=a.revision AND s.expires_at>clock_timestamp())
+                 FROM accounts a ORDER BY a.username LIMIT 1001",
+                &[&self.cfg.audience, &self.cfg.provider_tag()],
+            )
+            .await?;
+        if users.len() > 1000 {
+            return Err(Error::Unavailable);
+        }
+        let accounts = users
+            .iter()
+            .map(|row| {
+                Ok(json!({"id":row.try_get::<_,String>(0)?,
+                    "username":row.try_get::<_,String>(1)?,"enabled":row.try_get::<_,bool>(2)?,
+                    "sessions":row.try_get::<_,i64>(3)?}))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let grants = bindings(&client, &self.cfg, None).await?;
+        let applications=self.cfg.applications.iter().map(|a|json!({"scope":a.scope(),"policy":a.policy(),"application":true,"redirect_uri":a.redirect_uri})).collect::<Vec<_>>();
+        Ok(
+            json!({"accounts":accounts,"bindings":grants,"applications":applications,"targets":crate::node::team::targets(fleet)}),
+        )
+    }
+}
+pub(super) fn digest(token: &str) -> Result<Vec<u8>> {
+    if !token.starts_with("team.")
+        || token.len() != 69
+        || !token[5..].bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err(Error::Denied);
+    }
+    Ok(Sha256::digest(token.as_bytes()).to_vec())
+}
+
+async fn bindings(
+    client: &impl tokio_postgres::GenericClient,
+    cfg: &Config,
+    account: Option<&str>,
+) -> Result<Vec<Binding>> {
+    let rows = client
+        .query(
+            "SELECT id,account,team,scope,role,policy FROM bindings
+        WHERE audience=$1 AND ($2::text IS NULL OR account=$2) ORDER BY scope,account LIMIT 4097",
+            &[&cfg.audience, &account],
+        )
+        .await?;
+    if rows.len() > 4096 {
+        return Err(Error::Unavailable);
+    }
+    rows.iter()
+        .map(|row| {
+            let role = match row.try_get::<_, &str>(4)? {
+                "member" => Role::Member,
+                "viewer" => Role::Viewer,
+                "operator" => Role::Operator,
+                "auditor" => Role::Auditor,
+                _ => return Err(Error::Unavailable),
+            };
+            Ok(Binding {
+                id: row.try_get(0)?,
+                account: row.try_get(1)?,
+                team: row.try_get(2)?,
+                scope: row.try_get(3)?,
+                role,
+                policy: row.try_get(5)?,
+            })
+        })
+        .collect()
+}
+
+impl Service {
+    pub async fn login(&self, username: String, password: String) -> Result<Value> {
+        if !crate::owner::valid_username(&username)
+            || password.is_empty()
+            || password.len() > 512
+            || password.contains('\0')
+        {
+            return Err(Error::Denied);
+        }
+        if !self
+            .attempts
+            .lock()
+            .map_err(|_| Error::Unavailable)?
+            .allow(&username)
+        {
+            return Err(Error::Busy);
+        }
+        let permit = self
+            .auth
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| Error::Busy)?;
+        let (_slot, mut client) = self.client().await?;
+        let row = client.query_opt(
+            "SELECT id,revision,password_hash,ldap_uuid,ad_guid FROM accounts WHERE username=$1 AND enabled",
+            &[&username],
+        ).await?;
+        let (id, revision, hash, ldap, ad) = match row {
+            Some(r) => (
+                r.try_get::<_, String>(0)?,
+                r.try_get::<_, i64>(1)?,
+                r.try_get::<_, Option<String>>(2)?,
+                r.try_get::<_, Option<String>>(3)?,
+                r.try_get::<_, Option<String>>(4)?,
+            ),
+            None => (String::new(), 0, None, None, None),
+        };
+        let verified = if let Some(uuid) = ldap.or_else(|| ad.clone()) {
+            let dir = if ad.is_some() {
+                &self.cfg.active_directory
+            } else {
+                &self.cfg.openldap
+            }
+            .as_ref()
+            .ok_or(Error::Denied)?;
+            timeout(
+                Duration::from_secs(5),
+                dir.verify(&username, &password, &uuid),
+            )
+            .await
+            .map_err(|_| Error::Unavailable)??
+        } else {
+            let local = hash.is_some();
+            let encoded = hash.unwrap_or_else(|| self.dummy_hash.clone());
+            tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                crate::owner::verify_password(&encoded, &password).unwrap_or(false) && local
+            })
+            .await
+            .map_err(|_| Error::Unavailable)?
+        };
+        self.issue(&mut client, id, revision, verified).await
+    }
+
+    pub(super) async fn google_session(&self, subject: &str) -> Result<Value> {
+        let (_permit, mut client) = self.client().await?;
+        let row = client
+            .query_opt(
+                "SELECT id,revision FROM accounts WHERE enabled AND google_sub=$1",
+                &[&subject],
+            )
+            .await?;
+        let (id, revision) = match row {
+            Some(row) => (row.try_get(0)?, row.try_get(1)?),
+            None => (String::new(), 0),
+        };
+        self.issue(&mut client, id, revision, true).await
+    }
+    async fn issue(
+        &self,
+        client: &mut Client,
+        id: String,
+        revision: i64,
+        verified: bool,
+    ) -> Result<Value> {
+        let tx = client.transaction().await?;
+        // A reset, reassignment or suspension while a password is being checked invalidates that proof.
+        let current = tx
+            .query_opt(
+                "SELECT 1 FROM accounts WHERE id=$1 AND revision=$2 AND enabled FOR UPDATE",
+                &[&id, &revision],
+            )
+            .await?
+            .is_some();
+        let assigned = tx
+            .query_opt(
+                "SELECT 1 FROM bindings WHERE account=$1 AND audience=$2 LIMIT 1",
+                &[&id, &self.cfg.audience],
+            )
+            .await?
+            .is_some();
+        if !(verified && current && assigned) {
+            event(
+                &tx,
+                &self.cfg,
+                "anonymous",
+                "login_denied",
+                (!id.is_empty()).then_some(id.as_str()),
+            )
+            .await?;
+            tx.commit().await?;
+            return Err(Error::Denied);
+        }
+        let token = format!(
+            "team.{}{}",
+            Uuid::new_v4().simple(),
+            Uuid::new_v4().simple()
+        );
+        tx.execute("DELETE FROM sessions WHERE expires_at<=clock_timestamp() OR digest IN (
+            SELECT digest FROM sessions WHERE account=$1 AND audience=$2 ORDER BY expires_at DESC OFFSET 7)",
+            &[&id,&self.cfg.audience]).await?;
+        tx.execute(
+            "INSERT INTO sessions(digest,audience,account,revision,provider_tag,expires_at)
+            VALUES ($1,$2,$3,$4,$5,clock_timestamp()+interval '1 hour')",
+            &[
+                &digest(&token)?,
+                &self.cfg.audience,
+                &id,
+                &revision,
+                &self.cfg.provider_tag(),
+            ],
+        )
+        .await?;
+        event(&tx, &self.cfg, &id, "login", Some(&id)).await?;
+        tx.commit().await?;
+        Ok(json!({"session":token}))
+    }
+
+    pub async fn session(&self, token: &str) -> Result<Principal> {
+        let (_permit, mut client) = self.client().await?;
+        let tx = client.transaction().await?;
+        let row = tx
+            .query_opt(
+                "SELECT a.id,a.username FROM accounts a JOIN sessions s
+            ON s.account=a.id AND s.revision=a.revision WHERE s.digest=$1 AND s.audience=$2
+            AND s.provider_tag=$3 AND a.enabled AND s.expires_at>clock_timestamp() FOR SHARE OF a,s",
+                &[&digest(token)?, &self.cfg.audience,&self.cfg.provider_tag()],
+            )
+            .await?
+            .ok_or(Error::Denied)?;
+        let id: String = row.try_get(0)?;
+
+        let grants = bindings(&tx, &self.cfg, Some(&id)).await?;
+        if grants.is_empty() {
+            return Err(Error::Denied);
+        }
+        tx.commit().await?;
+        Ok(Principal {
+            id,
+            username: row.try_get(1)?,
+            bindings: grants,
+        })
+    }
+
+    pub async fn change(
+        &self,
+        fleet: &Fleet,
+        change: Change,
+        actor: &'static str,
+    ) -> Result<Value> {
+        let (_permit, mut client) = self.client().await?;
+        let tx = client.transaction().await?;
+        let audience = &self.cfg.audience;
+        // Serialize infrequent role edits, including the last grant leaving a team.
+        tx.execute("LOCK TABLE resources IN SHARE ROW EXCLUSIVE MODE", &[])
+            .await?;
+        match change {
+            Change::Grant {
+                account,
+                team,
+                scope,
+                role,
+                policy,
+            } => {
+                if !name(&team) || self.policy(fleet, &scope, role)? != policy {
+                    return Err(Error::Invalid);
+                }
+                let role = role.code();
+                let account = account.to_string();
+                tx.query_opt(
+                    "SELECT id FROM accounts WHERE id=$1 AND enabled FOR UPDATE",
+                    &[&account],
+                )
+                .await?
+                .ok_or(Error::Invalid)?;
+                if tx
+                    .query_one(
+                        "SELECT count(*) FROM bindings WHERE audience=$1",
+                        &[audience],
+                    )
+                    .await?
+                    .try_get::<_, i64>(0)?
+                    >= 4096
+                {
+                    return Err(Error::Conflict);
+                }
+                tx.execute("INSERT INTO resources(audience,scope,team) VALUES($1,$2,$3) ON CONFLICT DO NOTHING",
+                    &[audience,&scope,&team]).await?;
+                let added=tx.execute("INSERT INTO bindings(id,account,audience,scope,team,role,policy)
+                    SELECT $1,$2,$3,$4,$5,$6,$7 FROM resources WHERE audience=$3 AND scope=$4 AND team=$5",
+                    &[&Uuid::new_v4().to_string(),&account,audience,&scope,&team,&role,&policy]).await?;
+                if added != 1 {
+                    return Err(Error::Conflict);
+                }
+                record_change(
+                    &tx,
+                    audience,
+                    actor,
+                    "grant",
+                    [&account, &team, &scope, role],
+                )
+                .await?;
+            }
+            Change::SetRole { binding, role } => {
+                if role == Role::Member {
+                    return Err(Error::Invalid);
+                }
+                // A replacement gets a fresh ID so a stale form cannot edit or revoke it.
+                // Only a current local service assignment can change role in place.
+                let row = tx
+                    .query_opt(
+                        "SELECT b.account,b.team,b.scope,b.policy FROM bindings b
+                     JOIN accounts a ON a.id=b.account
+                     WHERE b.audience=$1 AND b.id=$2 AND b.role<>'member' AND b.role<>$3
+                     AND a.enabled FOR UPDATE OF a,b",
+                        &[audience, &binding.to_string(), &role.code()],
+                    )
+                    .await?
+                    .ok_or(Error::Conflict)?;
+                let scope = row.try_get::<_, &str>(2)?;
+                if self.policy(fleet, scope, role)? != row.try_get::<_, &str>(3)? {
+                    return Err(Error::Conflict);
+                }
+                tx.execute(
+                    "UPDATE bindings SET id=$1,role=$2 WHERE audience=$3 AND id=$4",
+                    &[
+                        &Uuid::new_v4().to_string(),
+                        &role.code(),
+                        audience,
+                        &binding.to_string(),
+                    ],
+                )
+                .await?;
+                record_change(
+                    &tx,
+                    audience,
+                    actor,
+                    "set_role",
+                    [row.try_get(0)?, row.try_get(1)?, scope, role.code()],
+                )
+                .await?;
+            }
+            Change::RevokeSessions { account } => {
+                let id = account.to_string();
+                invalidate(&tx, &id).await?;
+                event(&tx, &self.cfg, actor, "revoke_sessions", Some(&id)).await?;
+            }
+            Change::SetEnabled { account, enabled } => {
+                let id = account.to_string();
+                if tx
+                    .execute(
+                        "UPDATE accounts SET enabled=$2 WHERE id=$1 AND enabled<>$2",
+                        &[&id, &enabled],
+                    )
+                    .await?
+                    != 1
+                {
+                    return Err(Error::Conflict);
+                }
+                invalidate(&tx, &id).await?;
+                event(
+                    &tx,
+                    &self.cfg,
+                    actor,
+                    if enabled { "enable" } else { "disable" },
+                    Some(&id),
+                )
+                .await?;
+            }
+            Change::Revoke { binding } => {
+                let row=tx.query_opt("DELETE FROM bindings WHERE audience=$1 AND id=$2 RETURNING account,team,scope,role",
+                    &[audience,&binding.to_string()]).await?.ok_or(Error::Conflict)?;
+                let scope: String = row.try_get(2)?;
+                tx.execute(
+                    "DELETE FROM resources WHERE audience=$1 AND scope=$2 AND NOT EXISTS
+                    (SELECT 1 FROM bindings WHERE audience=$1 AND scope=$2)",
+                    &[audience, &scope],
+                )
+                .await?;
+                record_change(
+                    &tx,
+                    audience,
+                    actor,
+                    "revoke",
+                    [row.try_get(0)?, row.try_get(1)?, &scope, row.try_get(3)?],
+                )
+                .await?;
+            }
+        }
+        tx.commit().await?;
+        Ok(json!({"ok":true}))
+    }
+}
+
+async fn record_change(
+    tx: &Transaction<'_>,
+    audience: &str,
+    actor: &str,
+    event: &str,
+    [account, team, scope, role]: [&str; 4],
+) -> Result<()> {
+    invalidate(tx, account).await?;
+    tx.execute(
+        "INSERT INTO events(audience,actor,event,account,team,scope,role)
+        VALUES($1,$2,$3,$4,$5,$6,$7)",
+        &[&audience, &actor, &event, &account, &team, &scope, &role],
+    )
+    .await?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn team_credentials_are_distinct_and_attempts_bounded() {
+        assert!(digest(&format!("owner.{}", "a".repeat(64))).is_err());
+        assert!(digest(&format!("team.{}", "x".repeat(64))).is_err());
+        assert_eq!(
+            digest(&format!("team.{}", "a".repeat(64))).unwrap().len(),
+            32
+        );
+        let mut attempts = Attempts::default();
+        for _ in 0..10 {
+            assert!(attempts.allow("a"));
+        }
+        assert!(!attempts.allow("a"));
+        assert!(attempts.allow("b"));
+    }
+}
