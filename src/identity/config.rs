@@ -288,58 +288,6 @@ fn ad_id(entry: &SearchEntry) -> Option<String> {
         .map(|id| id.to_string())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn ad_filter_selects_direct_members_and_excludes_disabled_accounts() {
-        let filter = ad_member_filter("CN=Ops (EU),DC=example,DC=org");
-        assert!(filter.contains("(!(userAccountControl:1.2.840.113556.1.4.803:=2))"));
-        assert!(
-            filter
-                .to_ascii_lowercase()
-                .contains(r"(memberof=cn=ops \28eu\29,dc=example,dc=org)")
-        );
-    }
-
-    #[test]
-    fn ad_guid_uses_directory_byte_order_and_one_value() {
-        let id = uuid::Uuid::new_v4();
-        let mut entry = SearchEntry {
-            dn: "cn=test".into(),
-            attrs: Default::default(),
-            bin_attrs: Default::default(),
-        };
-        entry
-            .bin_attrs
-            .insert("objectGUID".into(), vec![id.to_bytes_le().to_vec()]);
-        assert!(ad_matches(&entry, &id.to_string()));
-        assert!(!ad_matches(&entry, &uuid::Uuid::new_v4().to_string()));
-        entry
-            .attrs
-            .insert("objectguid".into(), vec!["second".into()]);
-        assert!(!ad_matches(&entry, &id.to_string()));
-    }
-
-    #[test]
-    fn only_dedicated_ldaps_endpoints() {
-        for (uri, valid) in [
-            ("ldap://directory.example", false),
-            ("ldaps://directory.example:636", true),
-            ("ldaps://user@directory.example", false),
-            ("ldaps://directory.example/dc=test", false),
-        ] {
-            let dir = Directory {
-                url: uri.parse().unwrap(),
-                people_dn: "ou=people,dc=test".into(),
-                ca_pem: None,
-                upn_suffix: None,
-            };
-            assert_eq!(dir.validate().is_ok(), valid);
-        }
-    }
-}
-
 impl Directory {
     // Read only direct memberships. Groups supplied by administrators are
     // complete DNs, never partial LDAP filters. The base lookup also supports
@@ -450,4 +398,56 @@ fn ad_member_filter(group: &str) -> String {
         "(&(objectClass=user)(!(userAccountControl:1.2.840.113556.1.4.803:=2))(memberOf={}))",
         ldap3::ldap_escape(group)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ad_filter_selects_direct_members_and_excludes_disabled_accounts() {
+        let filter = ad_member_filter("CN=Ops (EU),DC=example,DC=org");
+        assert!(filter.contains("(!(userAccountControl:1.2.840.113556.1.4.803:=2))"));
+        assert!(
+            filter
+                .to_ascii_lowercase()
+                .contains(r"(memberof=cn=ops \28eu\29,dc=example,dc=org)")
+        );
+    }
+
+    #[test]
+    fn ad_guid_uses_directory_byte_order_and_one_value() {
+        let id = uuid::Uuid::new_v4();
+        let mut entry = SearchEntry {
+            dn: "cn=test".into(),
+            attrs: Default::default(),
+            bin_attrs: Default::default(),
+        };
+        entry
+            .bin_attrs
+            .insert("objectGUID".into(), vec![id.to_bytes_le().to_vec()]);
+        assert!(ad_matches(&entry, &id.to_string()));
+        assert!(!ad_matches(&entry, &uuid::Uuid::new_v4().to_string()));
+        entry
+            .attrs
+            .insert("objectguid".into(), vec!["second".into()]);
+        assert!(!ad_matches(&entry, &id.to_string()));
+    }
+
+    #[test]
+    fn only_dedicated_ldaps_endpoints() {
+        for (uri, valid) in [
+            ("ldap://directory.example", false),
+            ("ldaps://directory.example:636", true),
+            ("ldaps://user@directory.example", false),
+            ("ldaps://directory.example/dc=test", false),
+        ] {
+            let dir = Directory {
+                url: uri.parse().unwrap(),
+                people_dn: "ou=people,dc=test".into(),
+                ca_pem: None,
+                upn_suffix: None,
+            };
+            assert_eq!(dir.validate().is_ok(), valid);
+        }
+    }
 }
