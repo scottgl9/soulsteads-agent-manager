@@ -20,6 +20,7 @@ function setupGuide(out, products, defaults = null, checkHermesHelper, viewMessa
   const registrableKinds = [
     "manager", "home", "hermes", "openclaw", "messaging", "router",
     "workboard", "gateway", "harness", "forge", "skillstore", "hindsight", "mcp",
+    "runtime", "acp", "computer", "chat-connector",
   ].filter((kind) => products[kind]);
   const fields = {
     scope: ["Machine registration", Object.keys(registration)],
@@ -27,6 +28,7 @@ function setupGuide(out, products, defaults = null, checkHermesHelper, viewMessa
     access: ["Connection", ["local", "ssh"]],
     policy: ["Node policy file", "/srv/manager/node.toml"],
     kind: ["Component", registrableKinds],
+    transport: ["MCP transport", ["stdio", "streamable-http", "sse"]],
     id: ["Resource ID", "atlas"],
     agent: ["Logical agent ID (optional)", ""],
     display: ["Display name (optional)", ""],
@@ -35,6 +37,7 @@ function setupGuide(out, products, defaults = null, checkHermesHelper, viewMessa
     port: ["Loopback TCP port", ""],
     location: ["Profile, Home or file (optional)", ""],
     app: ["Native web URL (optional)", ""],
+    chatAgent: ["Workspace agent ID (optional)", ""],
     runtime: [
       "Target runtime",
       ["codex", "pi", "claude", "opencode", "soulsteads"],
@@ -56,8 +59,8 @@ function setupGuide(out, products, defaults = null, checkHermesHelper, viewMessa
   const registrationSections = {
     register: [
       ["Machine", ["scope", "node", "access", "policy"]],
-      ["Component", ["kind", "id", "agent"]],
-      ["Observation and application", ["location", "unit", "port", "app"]],
+      ["Component", ["kind", "id", "agent", "transport"]],
+      ["Observation and application", ["location", "unit", "port", "app", "chatAgent"]],
     ],
     hermes: [
       ["Machine", ["node", "policy"]],
@@ -157,11 +160,21 @@ function setupGuide(out, products, defaults = null, checkHermesHelper, viewMessa
   }
   retry.onclick = checkHelper;
   function registerFields() {
-    const { kind, scope } = form.elements;
-    for (const name of ["agent", "unit", "location", "app", "access"]) {
+    const { kind, scope, transport } = form.elements;
+    const mcp = kind.value === "mcp";
+    const manager = kind.value === "manager";
+    const hidden = {
+      access: scope.value === "existing",
+      agent: manager,
+      unit: manager,
+      location: manager || mcp,
+      app: manager || mcp,
+      chatAgent: kind.value !== "messaging",
+      transport: !mcp,
+      port: mcp && transport.value === "stdio",
+    };
+    for (const [name, hide] of Object.entries(hidden)) {
       const field = form.elements[name];
-      const hide =
-        name === "access" ? scope.value === "existing" : kind.value === "manager";
       field.disabled = hide;
       field.parentElement.hidden = hide;
     }
@@ -306,7 +319,10 @@ printf '{"op":"docker","node":"%s","request":{"kind":"inventory"}}\\n' "$machine
     }
     if (task.value === "register") {
       registerFields();
+      form.elements.agent.placeholder = "atlas, scout";
+      form.elements.agent.title = "Separate shared agent IDs with commas";
       form.elements.kind.onchange = registerFields;
+      form.elements.transport.onchange = registerFields;
       form.elements.scope.onchange = registerFields;
     }
     if (task.value === "hermes") checkHelper();
@@ -337,15 +353,21 @@ printf '{"op":"docker","node":"%s","request":{"kind":"inventory"}}\\n' "$machine
           v.app = url.href;
       } catch {}
     }
+    const agents = mode === "register" && v.agent ? v.agent.split(",").map(id => id.trim()) : [];
     for (const [f, s] of Object.entries(v)) {
       if (
         !s &&
-        ["agent", "display", "unit", "port", "app", "location", "transfer", "sha"].includes(f)
+        ["agent", "display", "unit", "port", "app", "chatAgent", "location", "transfer", "sha"].includes(f)
       )
         continue;
       let valid = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(s);
       let guidance =
         "Use simple names, absolute paths without spaces, and canonical HTTPS or loopback URLs.";
+      if (f === "agent" && mode === "register") {
+        valid = agents.length <= 32 && new Set(agents).size === agents.length
+          && agents.every(id => /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(id));
+        guidance = "Enter up to 32 distinct IDs separated by commas. Start each with a letter or digit.";
+      }
       // Match the Agent Home CLI's names, not Manager IDs.
       if (f === "name") {
         valid =
@@ -451,7 +473,7 @@ printf '{"op":"docker","node":"%s","request":{"kind":"inventory"}}\\n' "$machine
       return;
     }
     if (mode === "register") {
-      if (!v.location && !v.unit && !v.port) {
+      if (v.kind !== "mcp" && !v.location && !v.unit && !v.port) {
         if (v.kind === "manager")
           validation("Provide a loopback TCP port from 1 to 65535. Agent Manager only supports a port probe.", form.elements.port);
         else
@@ -464,14 +486,21 @@ printf '{"op":"docker","node":"%s","request":{"kind":"inventory"}}\\n' "$machine
         validation("Provide the configured Private Workspace origin (not the old /chat page or a health endpoint).", form.elements.app);
         return;
       }
+      if (v.chatAgent && (agents.length !== 1 || !v.app || new URL(v.app).pathname !== "/" ||
+          !/^[a-z0-9][a-z0-9-]{0,63}$/.test(v.chatAgent))) {
+        validation("For a chat shortcut, provide one logical agent ID, the Workspace root URL and a lowercase Workspace agent ID using letters, digits and hyphens.", form.elements.chatAgent);
+        return;
+      }
       const resource =
         `[[resource]]\nid = "${v.id}"\nkind = "${v.kind}"` +
-        (v.agent ? `\nagents = ["${v.agent}"]` : "") +
+        (agents.length ? `\nagents = ${JSON.stringify(agents)}` : "") +
+        (v.transport ? `\nmcp_transport = "${v.transport}"` : "") +
         (v.location ? `\npath = "${v.location}"` : "") +
         (v.unit ? `\nunit = "${v.unit}"` : "") +
         (v.port ? `\nport = ${v.port}` : "");
       const app = v.app
-        ? `[[app]]\nnode = "${v.node}"\nresource = "${v.id}"\nname = "${products[v.kind]}"\nurl = ${JSON.stringify(v.app)}\nembed = ${!workspaceOnly && v.kind === "messaging" && new URL(v.app).pathname === "/chat"}`
+        ? `[[app]]\nnode = "${v.node}"\nresource = "${v.id}"\nname = "${products[v.kind]}"\nurl = ${JSON.stringify(v.app)}\nembed = ${!workspaceOnly && v.kind === "messaging" && new URL(v.app).pathname === "/chat"}` +
+          (v.chatAgent ? `\nchat_agents = { "${agents[0]}" = "${v.chatAgent}" }` : "")
         : "";
       step(
         "1 · Review the node policy",
@@ -480,6 +509,8 @@ printf '{"op":"docker","node":"%s","request":{"kind":"inventory"}}\\n' "$machine
             ? `On ${v.node}, confirm ${v.policy} is the policy already used by the machine entry or SSH helper. Keep its existing top-level id and resources. Confirm the machine ID matches, then append only this resource. Choose an unused resource ID and do not add a second entry for the same service.`
             : `Install the product and helper first. For a new machine, create the private policy at ${v.policy} with this top-level id and resource. Do not overwrite an existing policy.`) +
           (v.unit ? " For a shared service, list all linked agent IDs in one entry." : "") +
+          (v.kind === "mcp" ? " Register stdio on the client machine. For HTTP or SSE, only enter a port if this machine has a matching IPv4 loopback listener. Registration does not start a server or verify MCP." : "") +
+          (v.kind === "runtime" && v.location ? " Use the exact configuration file for your runtime. Manager checks file presence only." : "") +
           (v.kind === "openclaw" && v.location
             ? " For OpenClaw observation, use the state directory containing openclaw.json, not the workspace used for migration."
             : ""),

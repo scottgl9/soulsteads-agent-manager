@@ -8,6 +8,14 @@ filters. Refresh to get a new observation.
 
 ## Register a server
 
+In **Setup → Register machine or component**, select **MCP server**.
+Choose the transport and enter the logical agent IDs separated by commas.
+For stdio, register the child on the machine where the client launches it.
+For Streamable HTTP or SSE, register the server on its own machine. Leave
+the port blank unless the service listens on IPv4 loopback there.
+The instructions are generated locally in your browser. Review them before
+changing the policy.
+
 The owner of each enrolled machine adds one entry per server to its private
 [node policy](operations.md#node-helper):
 

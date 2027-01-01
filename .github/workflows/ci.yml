@@ -173,10 +173,11 @@ jobs:
           fixture=$(mktemp -d "$RUNNER_TEMP/manager-first-run.XXXXXXXX")
           trap 'rm -rf -- "$fixture"' EXIT
           cd "$fixture"
-          node --test --test-reporter=tap --test-name-pattern '^first-run Agents offers setup without mislabeling filtered or unavailable inventory$' "$checkout/tests/agents.cjs" | tee agents.log
-          grep -Fx '# pass 1' agents.log
-          node --test --test-reporter=tap --test-name-pattern '^(Manager registration produces a TCP-only policy the real node accepts|add to an installed machine without repeating its node or machine identity)$' "$checkout/tests/setup.cjs" | tee setup.log
-          grep -Fx '# pass 2' setup.log
+          node --test --test-reporter=tap --test-name-pattern '^(first-run Agents offers setup without mislabeling filtered or unavailable inventory|agent chat links use current exact bindings and explicit Workspace IDs|linked app widgets use reported targets and load a frame only on request)$' "$checkout/tests/agents.cjs" | tee agents.log
+          grep -Fx '# pass 3' agents.log
+          node --test "$checkout/tests/dashboard.cjs"
+          node --test --test-reporter=tap --test-name-pattern '^(Manager registration produces a TCP-only policy the real node accepts|add to an installed machine without repeating its node or machine identity|shared MCP plans round-trip through the node without carrying hidden fields|Messaging setup maps one logical ID to an explicit Workspace chat)$' "$checkout/tests/setup.cjs" | tee setup.log
+          grep -Fx '# pass 4' setup.log
       - name: Verify read-only container discovery refresh in Chromium
         if: runner.os == 'Linux' && runner.arch == 'X64'
         shell: bash
@@ -269,3 +270,62 @@ jobs:
           download_verified 'https://raw.githubusercontent.com/nullbog/soulsteads-test-plan/1045000750ffeab5f895fba776fcb55cc5e40689/scripts/personal_vertical_browser.py' "$fixture/personal_vertical_browser.py" '1209cc799b845376877df42b971f8814abe1cadf21e09e9bd1cd6cda1afbb3b4'
           PERSONAL_VERTICAL_FIXTURE="$fixture/qualify_personal_vertical.py" node tests/manager-first-use.cjs
       - run: target/debug/soulsteads-agent-manager --version
+
+
+  dashboard-messaging:
+    name: Dashboard Messaging refresh and acknowledgement (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Verify Manager source and build actual CLI
+        run: |
+          set -euo pipefail
+          bash scripts/verify-platform.sh
+          cargo build --locked --bin soulsteads-agent-manager
+      - name: Build immutable Messaging web and ACP test fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
+          # Immutable merged Messaging #407 revision. This job qualifies Mini chat and delivery summaries;
+          # direct-link, native Matrix/WhatsApp and release tests are separate.
+          revision=3d23668465f4c0b6982511bdcddada96dd9534fe
+          expected_tree=83f9151454f4b6e568a47848f47d6592426b64da
+          source="$RUNNER_TEMP/manager-messaging-fixture"
+          git init -q "$source"
+          git -C "$source" remote add origin https://github.com/soulsteads/soulsteads-agent-messaging
+          git -C "$source" -c credential.helper= fetch --no-tags --depth 1 origin "$revision"
+          git -C "$source" checkout --detach FETCH_HEAD
+          test "$(git -C "$source" rev-parse HEAD)" = "$revision"
+          test "$(git -C "$source" rev-parse 'HEAD^{tree}')" = "$expected_tree"
+          cd "$source"
+          bash scripts/verify-platform.sh
+          cargo build --locked --no-default-features --bin soulsteads-messaging --bin acp-fixture
+      - name: Require actual synthetic Messaging chat in Chromium dashboard
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/manager-chat-browser" --ignore-scripts --no-audit --no-fund playwright@1.66.1
+          export NODE_PATH="$RUNNER_TEMP/manager-chat-browser/node_modules"
+          export CHROMIUM="$(command -v google-chrome || command -v chromium)"
+          export MANAGER_BIN="$(realpath target/debug/soulsteads-agent-manager)"
+          export MESSAGING_BIN="$RUNNER_TEMP/manager-messaging-fixture/target/debug/soulsteads-messaging"
+          export ACP_BIN="$RUNNER_TEMP/manager-messaging-fixture/target/debug/acp-fixture"
+          export MANAGER_REQUIRE_MESSAGING_DASHBOARD=1
+          test -x "$CHROMIUM" && test -x "$MANAGER_BIN" && test -x "$MESSAGING_BIN" && test -x "$ACP_BIN"
+          checkout="$PWD"
+          fixture=$(mktemp -d "$RUNNER_TEMP/manager-dashboard-chat.XXXXXXXX")
+          trap 'rm -rf -- "$fixture"' EXIT
+          cd "$fixture"
+          node --test --test-reporter=tap "$checkout/tests/dashboard.cjs" | tee dashboard.log
+          grep -Fx '# Manager Messaging dashboard control passed' dashboard.log

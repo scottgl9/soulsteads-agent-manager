@@ -39,7 +39,7 @@ async function stop(manager) {
   }
 }
 
-async function withFleet(run, { scale = false, messagingBin = null, fresh = false } = {}) {
+async function withFleet(run, { scale = false, messagingBin = null, fresh = false, chatShortcut = false } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sam-agents-"));
   const cwd = process.cwd();
   const key = randomBytes(32).toString("hex");
@@ -121,7 +121,7 @@ async function withFleet(run, { scale = false, messagingBin = null, fresh = fals
     write("key", key);
     const unit = () => `sam-fixture-${randomBytes(8).toString("hex")}.service`;
     const oc = (id, fields) => ({ id, kind: "openclaw", ...fields });
-    const support = (id, kind, agents) => ({ id, kind, port, agents });
+    const support = (id, kind, agents, listener = port) => ({ id, kind, port: listener, agents });
     const east = [
       oc("atlas", {
         path: present,
@@ -183,7 +183,8 @@ async function withFleet(run, { scale = false, messagingBin = null, fresh = fals
             `[[machine]]\nid = "${id}"\ngroup = "${id === "east" || id === "offline" ? "production" : "lab"}"\nlocal = ${JSON.stringify(path.join(root, id + ".toml"))}`,
         )
         .concat(
-          `[[app]]\nnode = "east"\nresource = "chat"\nname = "Atlas Chat"\nurl = "${messagingUrl}"\nembed = ${!messagingBin}`,
+          `[[app]]\nnode = "east"\nresource = "chat"\nname = "Atlas Chat"\nurl = "${messagingUrl}"\nembed = ${!messagingBin && !chatShortcut}`,
+          chatShortcut ? 'chat_agents = { atlas = "build" }' : "",
         )
         .join("\n"),
     );
@@ -1337,18 +1338,18 @@ test(
       await refresh();
       await click("Hermes");
       await inspect("east");
-      assert(await remove().isDisabled());
+      assert(await remove().evaluate(option => option.disabled));
       assert(await content.getByText("This is the machine's only registered resource.", { exact: false }).isVisible());
       assert.doesNotMatch(await content.locator(".profile-services:not(.launch-choices) pre").textContent(), /--remove/);
       await name().fill("East private draft");
       await page.getByRole("button", { name: "Back to results", exact: true }).press("Enter");
       await inspect("west");
       assert.equal(await name().inputValue(), "");
-      assert(await remove().isDisabled());
+      assert(await remove().evaluate(option => option.disabled));
       fs.appendFileSync(path.join(fixtureRoot, "west.toml"),
         `\n[[resource]]\nid="other-product"\nkind="home"\npath=${profile}\n`);
       await refresh();
-      assert(await remove().isEnabled());
+      assert(await remove().evaluate(option => !option.disabled));
       await content.getByRole("combobox", { name: "Registration change", exact: true }).selectOption("remove");
       assert.match(await content.locator(".profile-services:not(.launch-choices) pre").textContent(), /stage-hermes-registration west "\$policy" same .*--remove/);
     });
@@ -1534,6 +1535,8 @@ test(
       await page.evaluate(() => document.querySelector("#refresh").click());
       await section.getByText("No application is bound to this Messaging resource.", { exact: true }).waitFor();
       assert.equal(await link.count(), 0);
+      // Fleet and history can still replace the summary after the apps reply.
+      await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
       assert(await direct.evaluate((summary) => summary.parentElement.open && summary === document.activeElement));
       assert(await native.evaluate((summary) => summary.parentElement.open));
       await noOverflow();
@@ -1541,3 +1544,94 @@ test(
     });
   },
 );
+
+test("agent chat links use current exact bindings and explicit Workspace IDs", { timeout: 45000 }, async () => {
+  const messagingBin = process.env.MANAGER_MESSAGING_BIN || null;
+  await withFleet(async ({ page, click, card, content, noOverflow, messagingUrl, messagingKey, fixtureRoot, updateChat }) => {
+    const workspace = { node: "east", resource: "chat", name: "Atlas Chat", url: messagingUrl,
+      embed: false, chat_agents: { atlas: "build" } };
+    const refresh = async () => {
+      await click("Refresh");
+      await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
+    };
+    await refresh();
+    await click("Agents");
+    const shortcut = card("atlas").getByRole("link", { name: /^Open chat for atlas / });
+    assert.equal(await shortcut.count(), 1);
+    assert.equal(await shortcut.getAttribute("href"), messagingUrl + "#agent-build");
+    assert.equal(await shortcut.getAttribute("rel"), "noopener noreferrer");
+    assert.equal(await shortcut.getAttribute("target"), "_blank");
+    assert.equal(await card("Atlas").getByRole("link").count(), 0);
+    await noOverflow();
+    if (messagingKey) {
+      const ready = page.waitForEvent("popup");
+      await shortcut.click();
+      const popup = await ready;
+      await popup.getByLabel("Workspace access key").fill(messagingKey);
+      assert.equal(new URL(popup.url()).hash, "#agent-build");
+      await popup.getByRole("button", { name: "Sign in", exact: true }).click();
+      await popup.locator("#detail-heading").getByText("build", { exact: true }).waitFor();
+      assert.equal(await popup.evaluate(() => window.opener), null);
+      assert(!fs.existsSync(path.join(fixtureRoot, "backend-invoked")));
+      await popup.close();
+    }
+    const bindings = [workspace, { ...workspace, resource: "model-router" }, { ...workspace, node: "west" },
+      { ...workspace, name: "Second", url: "https://second.invalid/", chat_agents: {} }];
+    await page.route("**/api/apps", route => route.fulfill({ json: bindings }));
+    await refresh();
+    assert.equal(await card("atlas").getByRole("link").count(), 2);
+    await card("atlas").getByText(/Open chat · Atlas Chat/).waitFor();
+    await card("atlas").getByText(/Open Workspace · Second/).waitFor();
+    await noOverflow();
+    await page.getByRole("button", { name: "Inspect agent atlas", exact: true }).click();
+    await content.getByRole("link", { name: /^Open chat for atlas / }).waitFor();
+    updateChat("removed");
+    await refresh();
+    assert.equal(await content.getByRole("link", { name: /^Open (chat|Workspace) for atlas / }).count(), 0);
+  }, { messagingBin, chatShortcut: true });
+});
+
+test("linked app widgets use reported targets and load a frame only on request", { timeout: 35000 }, async () => {
+  await withFleet(async ({ page, click, card, messagingUrl, noOverflow, loseWestPolicy }) => {
+    const bindings = [
+      { node: "west", resource: "work", name: "My board", url: "https://board.example/", embed: false },
+      { node: "east", resource: "model-router", name: "Metrics", url: messagingUrl, embed: true },
+      { node: "west", resource: "model-router", name: "Wrong machine", url: messagingUrl, embed: false },
+    ];
+    let requests = 0;
+    page.on("request", request => {
+      if ([messagingUrl, "https://board.example/"].includes(request.url())) requests++;
+    });
+    await page.route("**/api/apps", route => route.fulfill({ json: bindings }));
+    const refresh = async () => {
+      await click("Refresh");
+      await page.waitForFunction(() => !document.querySelector("#refresh").disabled);
+    };
+    await refresh();
+    await click("Agents");
+    await card("atlas").getByRole("button", { name: "Apps (2)" }).click();
+    const widgets = page.getByRole("region", { name: "Linked applications" });
+    assert.equal(await widgets.getByRole("article").count(), 2);
+    assert.equal(await widgets.getByText("Wrong machine").count(), 0);
+    const board = widgets.getByRole("link", { name: "Open My board ↗" });
+    assert.equal(await board.getAttribute("href"), "https://board.example/");
+    assert.equal(await board.getAttribute("rel"), "noopener noreferrer");
+    await widgets.getByText("TCP open").first().waitFor();
+    assert.equal(requests, 0);
+    await noOverflow();
+    await widgets.getByRole("button", { name: "View in Manager · Metrics" }).click();
+    const frame = page.locator("#frame iframe");
+    await page.frameLocator("#frame iframe").getByText("Synthetic native application").waitFor();
+    assert.equal(requests, 1);
+    assert.equal(await frame.getAttribute("referrerpolicy"), "no-referrer");
+    assert.equal(await frame.getAttribute("sandbox"), "allow-scripts allow-same-origin allow-forms allow-downloads");
+    assert.equal(await page.locator("#external").getAttribute("href"), messagingUrl);
+    await click("Close app");
+    await frame.waitFor({ state: "detached" });
+    loseWestPolicy();
+    await refresh();
+    assert.equal(await widgets.getByRole("article").count(), 1);
+    assert.equal(await board.count(), 0);
+    assert.equal(requests, 1);
+  });
+});

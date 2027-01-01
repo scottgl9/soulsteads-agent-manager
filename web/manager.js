@@ -33,6 +33,7 @@
     router: "Model Router",
     gateway: "Gateway",
     harness: "Agent Harness",
+    runtime: "Other agent runtime",
     forge: "Agent Forge",
     workboard: "Workboard",
     skillstore: "Skillstore",
@@ -46,7 +47,7 @@
     openclaw: "OpenClaw",
   };
   const navSections = {
-    "Start": ["Overview", "Settings", "Team access", "Product settings", "Setup"],
+    "Start": ["Overview", "Dashboard", "Settings", "Team access", "Product settings", "Setup"],
     "Inventory": ["Agents", "Machines", "Storage", "Containers", "Services", "MCP Registry", "Software", "Applications"],
     "Runtimes": ["Hermes", "OpenClaw"],
     "Operations": ["Activity", "Vault"],
@@ -419,6 +420,7 @@
   }
   function logout(message = "") {
     $("tailnet")?.close();
+    dashboard.clear();
     $("signout-problem").hidden = true;
     productSettingsCleanup?.(); productSettingsCleanup = null;
     softwareAuditPanel = null;
@@ -455,6 +457,7 @@
     storageSelection = null;
     absentBindings.clear();
     loading.clear();
+    vaultFleetPending = false;
     discovery = null;
     inspectedHermes = null;
     setupDefaults = null;
@@ -620,30 +623,34 @@
       throw error;
     }
   }
-  let fleetRead = 0;
+  let fleetRead = 0, vaultFleetPending = false;
   async function refreshVaultInventory(revokedMachines = []) {
     const current = session;
     const token = activeVaultSession();
     const started = Date.now();
     if (!key) return;
     const request = ++fleetRead;
+    vaultFleetPending = true;
     if (revokedMachines.length) {
       const affected = new Set(revokedMachines);
       fleet = fleet.map(machine => machine.vault_ssh && affected.has(machine.id)
         ? {...machine, online: false, vault_ssh_status: "unavailable", resources: []} : machine);
       updateBindingObservations();
-      publishRefresh("");
     }
+    publishRefresh("");
     try {
       const data = await api("fleet");
       if (session !== current || token !== vaultSession || request !== fleetRead) return;
       absorbSource("fleet", data, started);
-      publishRefresh("");
     } catch (error) {
       if (session !== current || token !== vaultSession || request !== fleetRead) return;
       if (error.message === "401") logout(authMode === "account" ? "Your session ended. Sign in again." : "Access key not accepted.");
       else if (!revokedMachines.length) {
         absorbSource("fleet", null, started);
+      }
+    } finally {
+      if (session === current && request === fleetRead) {
+        vaultFleetPending = false;
         publishRefresh("");
       }
     }
@@ -660,6 +667,7 @@
     const vaultToken = activeVaultSession();
     const request = ++fleetRead;
     const started = Date.now();
+    vaultFleetPending = false;
     let refreshedFleet = null;
     const endpoints = Object.keys(sources);
     for (const name of endpoints) loading.add(name);
@@ -779,6 +787,7 @@
     $("appName").textContent =
       app.name + " · " + hostLabel(app.node) + " / " + app.resource;
     $("external").href = app.url;
+    $("appOrigin").textContent = new URL(app.url).origin;
     const frame = el("iframe");
     frame.title = app.name;
     frame.referrerPolicy = "no-referrer";
@@ -949,6 +958,29 @@
       if (current()) $("go").disabled = false;
     });
   }
+  function otherMachineLinks(machine, unit) {
+    const ids = new Set(agentIds(unit));
+    if (!ids.size) return [];
+    const section = box("profile-impact", el("strong", "Same agent IDs on other machines"));
+    const list = el("ul");
+    let unavailable = 0;
+    for (const other of fleet) {
+      if (other.id === machine.id) continue;
+      if (!other.online) {
+        unavailable++;
+        continue;
+      }
+      const linked = new Set();
+      for (const resource of other.resources) {
+        for (const id of agentIds(resource)) if (ids.has(id)) linked.add(id);
+      }
+      if (linked.size) list.append(el("li", `${machineLabel(other)} · ${sorted(linked).join(", ")}`));
+    }
+    if (!list.childElementCount && !unavailable) return [];
+    section.append(text("Matching IDs suggest related work. Only the selected service will change."), list);
+    if (unavailable) section.append(text(`Other machines with unknown inventory: ${unavailable}.`));
+    return [section];
+  }
   function registeredServiceImpact(m, unit) {
     const ids = [...new Set(unit.agents)];
     const section = box("profile-impact", el("strong", "Registered agent links on this machine"));
@@ -959,7 +991,7 @@
     const list = el("ul");
     for (const id of ids) {
       const resources = m.resources.filter((r) =>
-        r !== unit && ["home", "hermes", "openclaw"].includes(r.kind) &&
+        r !== unit && isProfile(r) &&
         r.presence !== "unconfigured" && agentIds(r).includes(id));
       const names = resources.slice(0, 4).map((r) => r.id).join(", ");
       const extra = resources.length > 4 ? ` and ${resources.length - 4} more` : "";
@@ -1047,6 +1079,7 @@
     }
     if (action !== "check")
       $("impactApps").append(
+        ...otherMachineLinks(m, r),
         text("Inventory cannot establish active jobs or every affected user."),
         nativeLinks(m.id, r.id, r, "Current application bindings"),
       );
@@ -1114,10 +1147,18 @@
   $("cancel").onclick = cancelConfirmation;
   $("confirm").oncancel = cancelConfirmation;
   $("close").onclick = () => $("workspace").close();
-  $("workspace").onclose = () => $("frame").replaceChildren();
+  $("workspace").onclose = () => {
+    $("frame").replaceChildren();
+    $("external").removeAttribute("href");
+    $("appOrigin").textContent = "";
+  };
+  function isProfile(r) {
+    return ["home", "hermes", "openclaw"].includes(r.kind) ||
+      (["harness", "runtime"].includes(r.kind) && r.presence !== "unconfigured");
+  }
   function agentIds(r) {
     if (r.agents.length) return r.agents;
-    return ["home", "hermes", "openclaw"].includes(r.kind) ? [r.id] : [];
+    return isProfile(r) ? [r.id] : [];
   }
   function serviceState(r) {
     if (!r.unit) return "No unit";
@@ -2342,6 +2383,60 @@
     else if (bindings.length)
       out.append(el("h2", "Registered applications"), box("row", ...bindings.map(launch)));
   }
+  function agentApps(id, rows) {
+    if (!available.apps || loading.has("apps") || loading.has("fleet")) return [];
+    const targets = new Map(rows.filter(({ m, r }) => m.online && agentIds(r).includes(id))
+      .map(({ m, r }) => [m.id + "/" + r.id, r]));
+    return apps.flatMap(app => {
+      const key = bindingKey(app);
+      const r = targets.get(key);
+      if (!r || absentBindings.has(key)) return [];
+      const chat = r.kind === "messaging" && r.agents.includes(id) && !app.vault_login &&
+        !app.embed && new URL(app.url).pathname === "/";
+      if (!chat && app.chat_agents && Object.keys(app.chat_agents).length) return [];
+      return [{ app, r, chat }];
+    });
+  }
+  function chatLink(id, app, distinguish) {
+    const link = externalApplicationLink(app);
+    // A fleet grouping alone does not identify a chat inside Workspace.
+    const agent = app.chat_agents && Object.hasOwn(app.chat_agents, id) ? app.chat_agents[id] : null;
+    if (agent) link.hash = "agent-" + agent;
+    const action = agent ? "Open chat" : "Open Workspace";
+    const target = `${app.name} · ${app.node} / ${app.resource}`;
+    link.textContent = distinguish ? `${action} · ${target} ↗` : `${action} ↗`;
+    link.title = agent ? `${target} · ${agent}` : `${target} · Choose an agent in Messaging`;
+    link.setAttribute("aria-label", `${action} for ${id} · ${link.title}`);
+    return link;
+  }
+  function agentWidgets(out, id, rows) {
+    const bindings = agentApps(id, rows);
+    if (!bindings.length) return;
+    const section = el("section", null, "agent-apps");
+    const heading = el("h2", "Linked applications");
+    heading.id = "agent-apps-title";
+    section.setAttribute("aria-labelledby", heading.id);
+    const tiles = box("app-tiles");
+    for (const { app, r, chat } of bindings) {
+      const tile = el("article", null, "app-tile");
+      const link = chat ? chatLink(id, app, false) : externalApplicationLink(app);
+      const controls = box("row");
+      if (app.embed) {
+        const view = btn("View in Manager", () => openApp(app), "primary");
+        view.setAttribute("aria-label", "View in Manager · " + app.name);
+        controls.append(view);
+        link.textContent = "New tab ↗";
+        link.setAttribute("aria-label", "Open " + app.name + " in a new tab");
+      }
+      controls.append(link);
+      tile.append(el("small", names[r.kind] + " · " + app.node + " / " + app.resource),
+        el("h3", app.name), el("small", new URL(app.url).origin),
+        box("row", ...observations(r)), controls);
+      tiles.append(tile);
+    }
+    section.append(heading, text("These observations come from the machine. Each application manages its own sign-in."), tiles);
+    out.append(section);
+  }
   function renderAgent(out, grid, id) {
     const title = el("h2", `Agent: ${id}`);
     title.id = "agent-detail-title";
@@ -2350,7 +2445,7 @@
       btn("Back to agents", backToAgents, "back-button"),
       title,
       text(
-        "Exact logical ID across all machines. Home, Hermes and OpenClaw entries without declared agent IDs use their own resource ID. Grouping does not establish live routing or application health.",
+        "Exact logical ID across all machines. Home, Hermes, OpenClaw, Harness and other runtime profiles default to their resource ID. Grouping does not establish live routing or application health.",
       ),
     );
     if (!readAt) {
@@ -2363,6 +2458,7 @@
         `${offline.map(machineLabel).join(", ")}. Matching resources unknown.`,
       )));
     const rows = fleet.flatMap((m) => m.resources.filter((r) => agentIds(r).includes(id)).map((r) => ({ m, r, agentId: id })));
+    agentWidgets(out, id, rows);
     paginate(rows, (page) => {
       const byMachine = new Map();
       for (const row of page) {
@@ -3017,11 +3113,21 @@
     if (cards.length) out.append(list);
     else out.append(text("No matching Soulsteads products. Clear the search or product filter."));
   }
+  const dashboard = window.ManagerDashboard({api: async (path, body) => {
+    const current = session;
+    try { return await api(path, body); }
+    catch (error) {
+      if (current === session && error.message === "401") logout("Your session ended. Sign in again.");
+      throw error;
+    }
+  }, el, box, btn, badge, text, names, agentIds, observations,
+    agentApps, chatLink, launch, bindingKey, inspectAgent, navigate, softwareCatalog});
   function render(preserveReading = false) {
     if ($("shell").hidden) return;
     for (const b of document.querySelectorAll("nav button"))
       b.setAttribute("aria-current", b.textContent === tab ? "page" : "false");
     if (!backupScope && requestedBackup) openBackup(requestedBackup, null, false);
+    if (tab !== "Dashboard" || backupScope) dashboard.leave();
     if (backupScope) {
       showBackupShell();
       return;
@@ -3056,7 +3162,7 @@
       const open = out.querySelector("details:has([data-policy-field])");
       if (open) oldDraft.open = open.open;
     }
-    if (tab !== "Activity" || !available.history) {
+    if (tab !== "Dashboard" && (tab !== "Activity" || !available.history)) {
       delete out.dataset.view;
       out.replaceChildren();
     }
@@ -3074,7 +3180,7 @@
     $("finding").hidden = tab !== "Overview";
     $("outcome").hidden = tab !== "Activity";
     $("group").disabled = !available.fleet;
-    $("filters").hidden = ["Setup", "Vault", "Settings", "Team access", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
+    $("filters").hidden = ["Dashboard", "Setup", "Vault", "Settings", "Team access", "Product settings"].includes(tab) || !!agentInspection || !!machineInspection;
     $("tools").hidden = ["Setup", "Storage", "Vault", "Settings", "Team access", "Product settings"].includes(tab);
     $("time").hidden = ["Vault", "Containers"].includes(tab);
     $("notice").hidden = ["Storage", "Vault", "Containers"].includes(tab);
@@ -3105,6 +3211,11 @@
         $("view-vault").hidden = false;
         vault?.show();
       }
+      return;
+    }
+    if (tab === "Dashboard") {
+      $("scope").textContent = "Widgets";
+      dashboard.show(out, {fleet, apps, receipts, readAt, available, loading, vaultFleetPending});
       return;
     }
     if (tab === "Software") {
@@ -3445,6 +3556,12 @@
       paginate(sorted(index.keys()), (page) => grid(page.map((id) => {
         const items = index.get(id);
         const hostCount = new Set(items.map(({ m }) => m.id)).size;
+        const bindings = agentApps(id, items);
+        const chats = bindings.filter(item => item.chat);
+        const others = bindings.filter(item => !item.chat);
+        const shortcuts = chats.map(({ app }) => chatLink(id, app, chats.length > 1));
+        if (others.length === 1) shortcuts.push(launch(others[0].app));
+        else if (others.length) shortcuts.push(btn(`Apps (${others.length})`, () => inspectAgent(id)));
         const inspect = btn("Inspect agent", () => inspectAgent(id), "inspect");
         inspect.setAttribute("aria-label", `Inspect agent ${id}`);
         inspect.dataset.agentId = id;
@@ -3452,12 +3569,12 @@
           box("item-identity", el("h3", id)),
           box("row item-kind", ...sorted(new Set(items.map(({ r }) => names[r.kind]))).map((name) => badge(name))),
           box("item-observations", el("small", `${number.format(items.length)} matching ${items.length === 1 ? "resource" : "resources"} across ${number.format(hostCount)} reporting ${hostCount === 1 ? "machine" : "machines"}`)),
-          box("row controls", inspect),
+          box("row controls", ...shortcuts, inspect),
         );
       })), "No matching agents reported.");
     } else if (tab === "Services") {
       const services = rows.filter(
-        ({ r }) => r.unit || !["home", "hermes", "openclaw"].includes(r.kind),
+        ({ r }) => r.unit || r.listening != null || !isProfile(r),
       );
       const filter = $("serviceState").value;
       const counts = ["Running", "Stopped", "Failed", "Unavailable", "Other"].map(
@@ -3530,6 +3647,7 @@
     }
   }
   const navIcons = {
+    Dashboard: "M3 3h11v8H3zM17 3h4v8h-4zM3 14h5v7H3zM11 14h10v7H11z",
     Overview: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
     Agents: "M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M20 21v-2a4 4 0 0 0-2-3.5M14 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM17 4a3 3 0 0 1 0 6",
     Machines: "M3 4h18v7H3zM3 13h18v7H3zM6 7.5h1M6 16.5h1M11 7.5h6M11 16.5h6",

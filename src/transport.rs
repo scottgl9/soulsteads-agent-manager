@@ -766,6 +766,9 @@ pub struct Integration {
     pub url: String,
     #[serde(default)]
     pub embed: bool,
+    /// Explicit logical Manager ID to Messaging Workspace agent ID.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub chat_agents: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing)]
     pub router_dashboard_key: Option<uuid::Uuid>,
     #[serde(default, skip_serializing)]
@@ -804,6 +807,19 @@ impl Integration {
                         && matches!(u.host_str(), Some("127.0.0.1" | "localhost"))),
             "use canonical HTTPS or loopback app URLs without credentials, queries or fragments"
         );
+        if !self.chat_agents.is_empty() {
+            ensure!(
+                u.path() == "/"
+                    && !self.embed
+                    && self.chat_agents.len() <= 32
+                    && self.chat_agents.iter().all(|(id, agent)| valid(id)
+                        && valid(agent)
+                        && agent
+                            .bytes()
+                            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')),
+                "chat links need a non-embedded Workspace root and valid agent IDs"
+            );
+        }
         Ok(u)
     }
 }
@@ -836,6 +852,7 @@ fn only_direct_trusted_destinations() {
             embed: true,
             router_dashboard_key: None,
             router_dashboard_socket: None,
+            chat_agents: Default::default(),
         };
         assert_eq!(app.endpoint().is_ok(), ok);
     }
@@ -861,7 +878,26 @@ fn router_launch_targets_only_the_canonical_local_dashboard() {
             embed: false,
             router_dashboard_key: Some(uuid::Uuid::nil()),
             router_dashboard_socket: None,
+            chat_agents: Default::default(),
         };
         assert_eq!(binding.router_launch_port(), port, "{url}");
+    }
+}
+
+#[test]
+fn chat_bindings_only_select_known_workspace_id_syntax_on_a_root_url() {
+    let mut app: Integration = toml::from_str(
+        "node='east'\nresource='chat'\nname='Workspace'\nurl='https://workspace.example/'\nchat_agents={Atlas='build-1'}"
+    ).unwrap();
+    assert!(app.endpoint().is_ok());
+    app.embed = true;
+    assert!(app.endpoint().is_err());
+    app.embed = false;
+    app.url.push_str("chat");
+    assert!(app.endpoint().is_err());
+    app.url = "https://workspace.example/".into();
+    for bad in ["", "Build", "agent_1", "-build", "a/b", "chat#second"] {
+        app.chat_agents.insert("Atlas".into(), bad.into());
+        assert!(app.endpoint().is_err());
     }
 }

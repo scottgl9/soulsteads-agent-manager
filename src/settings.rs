@@ -219,7 +219,7 @@ pub(crate) struct ComponentInput {
     #[arg(long)]
     pub id: String,
     /// Product to observe; no process or control grant is created.
-    #[arg(long, value_parser = ["hermes", "home", "messaging", "workboard", "router", "openclaw", "harness", "gateway", "forge", "skillstore", "hindsight"])]
+    #[arg(long, value_parser = ["hermes", "home", "messaging", "workboard", "router", "openclaw", "harness", "runtime", "acp", "computer", "chat-connector", "gateway", "forge", "skillstore", "hindsight"])]
     pub kind: String,
     /// Existing absolute profile, Home or file to observe.
     #[arg(long)]
@@ -246,6 +246,16 @@ pub(crate) struct ApplicationInput {
     /// Browser-reachable HTTP(S) URL without credentials, query or fragment.
     #[arg(long)]
     pub url: String,
+    /// Offer the in-Manager viewer for a trusted app that permits framing.
+    #[arg(long, conflicts_with = "chat_agent")]
+    #[serde(default)]
+    pub embed: bool,
+    /// Logical agent ID linked to this Messaging resource.
+    #[arg(long, requires = "workspace_agent")]
+    pub chat_agent: Option<String>,
+    /// Direct chat to open in a compatible Messaging Workspace.
+    #[arg(long, requires = "chat_agent")]
+    pub workspace_agent: Option<String>,
 }
 fn quote(value: &str) -> String {
     serde_json::to_string(value).expect("string serialization")
@@ -288,6 +298,10 @@ pub(crate) fn add_component(
             "router",
             "openclaw",
             "harness",
+            "runtime",
+            "acp",
+            "computer",
+            "chat-connector",
             "gateway",
             "forge",
             "skillstore",
@@ -364,13 +378,29 @@ pub(crate) fn add_application(
             && app.name == input.name),
         "this application binding already exists"
     );
-    let addition = format!(
-        "[[app]]\nnode = {}\nresource = {}\nname = {}\nurl = {}\nembed = false\n",
+    let mut addition = format!(
+        "[[app]]\nnode = {}\nresource = {}\nname = {}\nurl = {}\nembed = {}\n",
         quote(&input.node),
         quote(&input.resource),
         quote(&input.name),
-        quote(&input.url)
+        quote(&input.url),
+        input.embed
     );
+    match (&input.chat_agent, &input.workspace_agent) {
+        (Some(id), Some(agent)) => {
+            ensure!(
+                node::valid(id) && node::valid(agent),
+                "invalid chat agent ID"
+            );
+            addition.push_str(&format!(
+                "chat_agents = {{ {} = {} }}\n",
+                quote(id),
+                quote(agent)
+            ));
+        }
+        (None, None) => {}
+        _ => anyhow::bail!("provide both the logical agent ID and Workspace agent ID"),
+    }
     append(paths, "fleet", doc, &addition, console)
 }
 
@@ -464,6 +494,9 @@ mod tests {
             resource: "new-chat".into(),
             name: "New workspace".into(),
             url: "http://127.0.0.1:8789/".into(),
+            embed: false,
+            chat_agent: None,
+            workspace_agent: None,
         };
         add_application(&paths, &application, &console)?;
         assert!(add_application(&paths, &application, &console).is_err());

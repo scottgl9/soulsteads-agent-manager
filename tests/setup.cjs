@@ -129,8 +129,9 @@ async function api(url, resource) {
 test("Manager registration produces a TCP-only policy the real node accepts", async (t) => {
   const { field, plan, blocks, build } = await setup(t);
   const componentOptions = await field("Component").locator("option").evaluateAll((options) => options.map((option) => option.value));
-  for (const unsupported of ["acp", "computer", "chat-connector", "skillstore-rust"])
-    assert.equal(componentOptions.includes(unsupported), false, unsupported);
+  for (const supported of ["runtime", "acp", "computer", "chat-connector"])
+    assert(componentOptions.includes(supported), supported);
+  assert.equal(componentOptions.includes("skillstore-rust"), false);
   const draft = privateDir(root, "new-manager");
   await field("Node policy file").fill(nodePolicy(draft));
   // Values entered for another kind must not leak when switching to Manager.
@@ -158,6 +159,39 @@ test("Manager registration produces a TCP-only policy the real node accepts", as
   assert.equal(resource.listening, true);
   assert.deepEqual(resource.agents, []);
   assert.deepEqual(resource.actions, []);
+});
+
+test("shared MCP plans round-trip through the node without carrying hidden fields", async (t) => {
+  const { field, plan, blocks, build } = await setup(t);
+  const draft = privateDir(root, "new-mcp");
+  await field("Component").selectOption("runtime");
+  await field("Profile, Home or file").fill("/srv/fixture");
+  await field("Native web URL").fill("https://fixture.invalid/");
+  await field("Loopback TCP port").fill(new URL(origin).port);
+  await field("Component").selectOption("mcp");
+  for (const invalid of ["atlas,", "atlas, atlas", "a b", Array.from({length: 33}, (_, i) => i).join(",")]) {
+    await field("Logical agent ID").fill(invalid);
+    await build();
+    assert.match(await plan.innerText(), /32 distinct IDs/);
+  }
+  await field("Logical agent ID").fill("atlas, scout");
+  for (const transport of ["streamable-http", "sse", "stdio"]) {
+    await field("MCP transport").selectOption(transport);
+    await build();
+    const [policy, fleet] = await blocks();
+    assert.doesNotMatch(policy + fleet, /fixture/);
+    write(nodePolicy(draft), policy);
+    const [resource] = node(draft, "east");
+    assert.equal(resource.mcp_transport, transport);
+    assert.equal(resource.listening, transport === "stdio" ? null : true);
+    assert.deepEqual(resource.agents, ["atlas", "scout"]);
+    assert.deepEqual(resource.actions, []);
+  }
+  await field("Component").selectOption("runtime");
+  await build();
+  const [policy] = await blocks();
+  write(nodePolicy(draft), policy);
+  assert.equal(node(draft, "east")[0].kind, "runtime");
 });
 
 test("other components accept just a port or a port plus observations", async (t) => {
@@ -349,4 +383,25 @@ test("OpenClaw migration renders local inspect, apply and offline verification c
   const verified = run(commands[2]);
   assert.match(verified, /Home checks \(offline\): passed/);
   assert.match(verified, /Selected runtime: codex \(execution not tested\)/);
+});
+
+test("Messaging setup maps one logical ID to an explicit Workspace chat", async (t) => {
+  const { field, plan, blocks, build } = await setup(t);
+  const draft = privateDir(root, "new-chat");
+  await field("Node policy file").fill(nodePolicy(draft));
+  await field("Component").selectOption("messaging");
+  await field("Profile, Home or file").fill("/srv/messaging.json");
+  await field("Native web URL").fill("https://workspace.example/");
+  await field("Workspace agent ID").fill("build");
+  await build();
+  assert.match(await plan.innerText(), /provide one logical agent ID/);
+  await field("Logical agent ID").fill("Atlas.v2");
+  await build();
+  const [policy, fleet] = await blocks();
+  write(nodePolicy(draft), policy);
+  write(fleetPolicy(draft), fleet);
+  const url = await serve(draft);
+  const [app] = await api(url, "apps");
+  assert.equal(app.embed, false);
+  assert.deepEqual(app.chat_agents, { "Atlas.v2": "build" });
 });
