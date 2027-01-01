@@ -216,7 +216,7 @@ async fn apply(
     }).await.map_err(storage_error)?;
     Ok(Json(result))
 }
-pub(super) fn routes() -> Router<App> {
+pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route("/api/product-config/{node}/{product}/storage", get(status))
         .route(

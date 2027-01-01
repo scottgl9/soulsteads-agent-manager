@@ -262,7 +262,7 @@ async fn audit(
         .map(Json)
         .map_err(storage_error)
 }
-pub(super) fn routes() -> Router<App> {
+pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route("/api/product-config/catalog", get(catalog))
         .route("/api/product-config/audit", get(audit))

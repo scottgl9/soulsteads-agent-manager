@@ -49,6 +49,7 @@ async function main() {
     let origin = await start();
     browser = await chromium.launch({
       executablePath: process.env.CHROMIUM_BIN || undefined,
+      chromiumSandbox: true,
     });
     const page = await browser.newPage({ viewport: { width: 390, height: 850 } });
     const issues = [];
@@ -114,9 +115,15 @@ async function main() {
     const acceptedHostKey = page.waitForResponse((response) =>
       response.url() === origin + "/api/machine-enrollments" && response.request().method() === "POST");
     await button("Save machine", dialog).click();
-    assert.equal((await acceptedHostKey).status(), 201);
-    await dialog.getByRole("status").filter({ hasText: "Restart Agent Manager to load it" }).waitFor();
-    await button("Close", dialog).click();
+    const savedMachine = await acceptedHostKey;
+    assert.equal(savedMachine.status(), 201);
+    assert.equal((await savedMachine.json()).status, "saved");
+    await dialog.getByRole("status").filter({ hasText: "Open Vault to review its SSH binding" }).waitFor();
+    await button("Open Vault", dialog).click();
+    await page.getByText("Add an SSH private key to review a binding.", { exact: true }).waitFor();
+    await nav("Machines");
+    await page.getByRole("heading", { name: "127.0.0.1 · lab", exact: true }).waitFor();
+    assert.equal(contacts, 0);
     await button("Add machine").click();
     await fill();
     await button("Save machine", dialog).click();

@@ -153,6 +153,62 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_enrollments_preserve_pending_snapshots_and_capacity() -> Result<()> {
+        use std::sync::{Arc, Barrier};
+        let dir = tempfile::tempdir()?;
+        let paths = ManagerPaths::user(dir.path());
+        let source = "[[machine]]\nid=\"local\"\nlocal=\"/private/node.toml\"\n";
+        fs::write(dir.path().join("fleet.toml"), source)?;
+        let old = Arc::new(Fleet::load(&paths)?);
+        let barrier = Barrier::new(2);
+        let results = std::thread::scope(|scope| {
+            let first = scope.spawn(|| {
+                barrier.wait();
+                save(&paths, entry("one", "one.invalid"))
+            });
+            let second = scope.spawn(|| {
+                barrier.wait();
+                save(&paths, entry("two", "two.invalid"))
+            });
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert!(results.0? && results.1?);
+        let current = Arc::new(Fleet::load(&paths)?);
+        assert_eq!(old.machine.len(), 1);
+        assert_eq!(current.machine.len(), 3);
+        assert!(current.machine.iter().any(|machine| machine.id == "one"));
+        assert!(current.machine.iter().any(|machine| machine.id == "two"));
+        let mut next = current.clone();
+        assert!(
+            Arc::make_mut(&mut next)
+                .add_enrollment(&entry("one", "different.invalid"))
+                .is_err()
+        );
+        assert!(
+            Arc::make_mut(&mut next)
+                .add_enrollment(&entry("other", "two.invalid"))
+                .is_err()
+        );
+        for index in 3..crate::transport::MAX_MACHINES {
+            Arc::make_mut(&mut next).add_enrollment(&entry(
+                &format!("node-{index}"),
+                &format!("node-{index}.invalid"),
+            ))?;
+        }
+        assert_eq!(next.machine.len(), crate::transport::MAX_MACHINES);
+        assert!(
+            Arc::make_mut(&mut next)
+                .add_enrollment(&entry("overflow", "overflow.invalid"))
+                .is_err()
+        );
+        assert_eq!(next.machine.len(), crate::transport::MAX_MACHINES);
+        assert_eq!(current.machine.len(), 3);
+        assert_eq!(fs::read_to_string(dir.path().join("fleet.toml"))?, source);
+        assert_eq!(read(dir.path())?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn enrolled_destination_matches_legacy_dns_and_ipv6_without_rewriting() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();

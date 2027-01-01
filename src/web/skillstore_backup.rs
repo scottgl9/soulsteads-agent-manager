@@ -170,7 +170,7 @@ type ProfilePath = (String, String, String);
 type DestinationPath = (String, String, String, String);
 type TicketPath = (String, String, String, String, Uuid);
 
-pub(super) fn routes() -> Router<App> {
+pub(super) fn routes() -> Router<super::Server> {
     Router::new()
         .route("/api/skillstore-backup/{node}/{root}/{profile}", get(destinations))
         .route("/api/skillstore-backup/{node}/{root}/{profile}/{destination}/preview", get(preview))
