@@ -1,5 +1,78 @@
 "use strict";
 window.ManagerSettings = (() => {
+  function policyCard(out, {api,el,text,box,btn,teamAccess,accountChanged}) {
+    const body = el("div");
+    const status = text("");
+    status.setAttribute("role","status");
+    const card = box("card mfa-policy", el("h2","Required verification"),
+      text("Require an authenticator or a passkey before access. Anyone without a method will enroll at the next sign-in."),body,status);
+    out.append(card);
+    async function load() {
+      status.textContent = "Loading policy…";
+      try {
+        const state = await api("owner/mfa-policy");
+        const team = teamAccess ? await api("team-access") : null;
+        if (!card.isConnected) return;
+        const policy = state.policy;
+        const fields = [];
+        function toggle(parent, label, group, value) {
+          const line = el("label");
+          const input = el("input");
+          input.type = "checkbox";
+          input.checked = group === "owner" ? policy.owner : policy[group].includes(value);
+          line.append(input, document.createTextNode(label));
+          fields.push({input,group,value});
+          parent.append(line);
+        }
+        toggle(body,"Manager owner","owner");
+        if (team) {
+          const roles = el("fieldset");
+          roles.append(el("legend","Team roles"));
+          for (const role of ["operator","auditor","viewer","member"]) {
+            toggle(roles,role === "member" ? "All application members" : role[0].toUpperCase()+role.slice(1)+"s","roles",role);
+          }
+          body.append(roles);
+          const apps = el("fieldset");
+          apps.append(el("legend","Protected applications"),text("Require verification for every member, including future assignments."));
+          for (const app of team.applications) toggle(apps, app.scope,"applications",app.scope.slice(4));
+          if (team.applications.length) body.append(apps);
+          const people = el("details");
+          people.append(el("summary","Application administrators and purchase approvers"),
+            text("Mark people who hold these roles in your products. These settings require verification without granting product permissions. Protect the entire application to cover future role changes."));
+          for (const person of team.accounts) {
+            const row = box("row",el("strong",person.username));
+            toggle(row,"Administrator · "+person.username,"administrators",person.id);
+            toggle(row,"Purchase approver · "+person.username,"purchase_approvers",person.id);
+            people.append(row);
+          }
+          body.append(people);
+        }
+        const save = btn("Save verification policy",async () => {
+          if (!confirm("Save this policy and end all Manager and managed product sessions?")) return;
+          save.disabled = true;
+          const next = structuredClone(policy);
+          for (const {input,group,value} of fields) {
+            if (group === "owner") next.owner = input.checked;
+            else {
+              next[group] = next[group].filter(id=>id!==value);
+              if (input.checked) next[group].push(value);
+            }
+          }
+          try {
+            const result = await api("owner/mfa-policy",{revision:state.revision,policy:next});
+            if (result.changed) accountChanged("Verification policy saved. Sign in again.");
+            else status.textContent = "The policy is unchanged.";
+          } catch (error) {
+            status.textContent = error.message === "409" ? "Sign in again to review the current policy before saving."
+              : "Could not save the policy. Check the selected accounts and applications.";
+          } finally { save.disabled = false; }
+        },"primary");
+        body.append(save);
+        status.textContent = "";
+      } catch { status.textContent = "Could not load the policy. Check the team database and try again."; }
+    }
+    body.append(btn("Manage verification policy",()=>{body.replaceChildren();load();}));
+  }
   function teamCard(out, { api, el, text, box, btn }) {
     const panel = box("card team-access");
     const status = text("");
@@ -30,6 +103,11 @@ window.ManagerSettings = (() => {
           const action = a.enabled ? "Disable" : "Enable";
           const count = a.sessions + (a.sessions === 1 ? " active session" : " active sessions");
           const row = box("row", text(a.username + " · " + (a.enabled ? count : "Disabled")));
+          const methods = [];
+          if (a.totp) methods.push("Authenticator");
+          if (a.passkeys) methods.push(a.passkeys + (a.passkeys === 1 ? " passkey" : " passkeys"));
+          row.append(text(methods.join(" · ") || "No Manager factors enrolled"));
+          if (a.mfa_required) row.append(text(methods.length ? "MFA required" : "Enrollment required"));
           if (a.enabled) row.append(btn("Sign out everywhere", () => {
             if (confirm("Sign " + a.username + " out of Manager and all managed products? They can sign in again with their existing roles.")) {
               load({op:"revoke_sessions",account:a.id});
@@ -246,6 +324,8 @@ window.ManagerSettings = (() => {
     account.append(el("h2", "Owner account"),
       text("Change your username and password. All sessions will need to sign in again."), accountForm);
     out.append(account);
+    window.ManagerFactors?.settings(out, action => api("owner/factors", action), accountChanged);
+    policyCard(out,{api,el,text,box,btn,teamAccess,accountChanged});
     if (teamAccess) teamCard(out, {api, el, text, box, btn});
     out.append(box("card", el("h2", "Product and service settings"),
       text("To inspect or change settings for an enrolled product, open Product settings. Host approval is required for product settings."),

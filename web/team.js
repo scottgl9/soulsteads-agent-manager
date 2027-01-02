@@ -15,6 +15,7 @@
     generation++;
     token = "";
     byId("resources").replaceChildren();
+    byId("team-security").replaceChildren();
     byId("account").textContent = byId("message").textContent = "";
     byId("team-workspace").hidden = true;
     byId("login").hidden = false;
@@ -23,13 +24,13 @@
   }
   async function send(body, login = false) {
     const active = token;
-    const response = await fetch(login ? "/api/team/login" : "/api/team", {
+    const response = await fetch(login === "verify" ? "/api/team/verify" : login ? "/api/team/login" : "/api/team", {
       method: "POST", cache: "no-store", redirect: "error", credentials: https ? "same-origin" : "omit",
       headers: {"Content-Type":"application/json", ...(login || https ? {} : {Authorization:"Bearer " + active})},
       body: JSON.stringify(body),
     });
     if (!response.ok) {
-      if (!login && response.status === 401 && active === token) clear("Your access changed or expired. Sign in again.");
+      if (!login && body.op !== "factors" && response.status === 401 && active === token) clear("Your access changed or expired. Sign in again.");
       throw new Error(String(response.status));
     }
     return response.json();
@@ -89,7 +90,7 @@
           controls();
           detail.replaceChildren();
           try {
-            const result = await send({op:"control", action, binding, revision:info.revision, ticket:crypto.randomUUID()});
+            const result = await send({op:"control", action, binding, revision:info.revision, ticket:window.managerRequestId()});
             status.textContent = "Action " + result.outcome + ". Check status before another change.";
           } catch {
             status.textContent = "Outcome unconfirmed. Check status before retrying.";
@@ -122,27 +123,40 @@
     byId("login").hidden = true;
     byId("team-workspace").hidden = false;
     byId("account").textContent = result.username;
+    byId("team-security").replaceChildren();
+    window.ManagerFactors.settings(byId("team-security"), action => send({op:"factors",action}), clear);
     byId("message").textContent = parameters.has("client_id") &&
       !result.assignments.some(a => a.origin && a.scope === "app:" + parameters.get("client_id"))
       ? "You do not have sign-in access to this application." : "";
     byId("resources").replaceChildren(...result.assignments.map(card));
   }
-  byId("signin").onsubmit = async event => {
-    event.preventDefault();
+  const verify = body => send(body,"verify");
+  const keyLogin = byId("passkey-login");
+  keyLogin.hidden = document.body.dataset.passkeys !== "yes" || !window.ManagerFactors.supported;
+  keyLogin.onclick = () => login(true);
+  byId("signin").onsubmit = event => { event.preventDefault(); login(false); };
+  async function login(useKey) {
+    if (byId("submit").disabled) return;
+    const username = byId("username").value.trim();
+    if (!username) { byId("username").reportValidity(); return; }
     byId("problem").textContent = "Signing in…";
     byId("submit").disabled = true;
     try {
-      const request = send({username:byId("username").value, password:byId("password").value}, true);
+      const request = useKey ? verify({op:"passkey",username})
+        : send({username,password:byId("password").value},true);
       byId("password").value = "";
-      token = (await request).session || "";
+      const reply = await window.ManagerFactors.complete(await request,verify);
+      if (reply.changed) return clear(window.ManagerFactors.enrolled);
+      token = reply.session || "";
       await refresh();
     } catch (error) {
-      clear(error.message === "401" ? "Sign-in failed. Check your credentials and assignment."
+      clear(error.message === "cancelled" || error.name === "NotAllowedError" ? "Verification cancelled or expired. Sign in again."
+        : error.message === "401" ? "Sign-in failed. Check your credentials, verification method and assignment."
         : error.message === "429" ? "Too many attempts. Try again in a minute." : "Team sign-in is unavailable.");
     } finally {
       byId("submit").disabled = false;
     }
-  };
+  }
   byId("refresh").onclick = () => refresh().catch(() => {
     byId("message").textContent = "Could not verify access. Try refreshing again.";
   });
@@ -157,6 +171,12 @@
   window.addEventListener("pagehide", () => clear(""));
   if (https) {
     byId("submit").disabled = true;
-    refresh().catch(() => clear("")).finally(() => { byId("submit").disabled = false; });
+    (async () => {
+      if (byId("google")) {
+        const step = await verify({op:"google"}).catch(() => null);
+        if (step && (await window.ManagerFactors.complete(step,verify)).changed) return clear(window.ManagerFactors.enrolled);
+      }
+      await refresh();
+    })().catch(() => clear("")).finally(() => { byId("submit").disabled = false; });
   }
 })();

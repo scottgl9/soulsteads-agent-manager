@@ -40,7 +40,7 @@ const context = vm.createContext({
   readAt: Date.now(),
   busy: false,
   intent: null,
-  crypto: { randomUUID: () => 'fixture-ticket' },
+  window: { managerRequestId: () => 'fixture-ticket' },
   cap: (text) => text[0].toUpperCase() + text.slice(1),
   registeredServiceImpact() {},
   otherMachineLinks() { return []; },

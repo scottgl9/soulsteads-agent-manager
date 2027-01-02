@@ -118,7 +118,7 @@ impl Config {
     pub async fn check_store(&self, client: &Client) -> Result<()> {
         client
             .query_one(
-                "SELECT 1 FROM schema_version WHERE version=2 AND audience=$1",
+                "SELECT 1 FROM schema_version WHERE version=3 AND audience=$1",
                 &[&self.audience],
             )
             .await?;

@@ -419,6 +419,7 @@
     $(id)?.focus();
   }
   function logout(message = "") {
+    $("tailnet")?.close();
     dashboard.clear();
     $("signout-problem").hidden = true;
     productSettingsCleanup?.(); productSettingsCleanup = null;
@@ -1055,7 +1056,7 @@
       return;
     }
     intent = {
-      ticket: crypto.randomUUID(),
+      ticket: window.managerRequestId(),
       node: m.id,
       id: r.id,
       revision: r.revision,
@@ -1566,7 +1567,7 @@
             ? "Confirm replacing only the pinned Skillstore executable on " + node + "."
             : "Confirm creation of the pinned executable, private registry and inactive user service definition on " + node + "."));
           controls.append(btn(upgrading ? "Confirm upgrade" : "Confirm installation", () => {
-            if (current()) operation("confirm", "", { revision: result.revision, ticket: crypto.randomUUID() });
+            if (current()) operation("confirm", "", { revision: result.revision, ticket: window.managerRequestId() });
           }, "primary"));
         } else controls.append(btn(result.replaces_sha256 ? "Preview upgrade" : "Preview installation", () => operation("preview", "/preview")));
       }
@@ -2167,7 +2168,10 @@
     const machine = fleet.find((entry) => entry.id === id);
     return machine ? machineLabel(machine) : id;
   }
-  function openMachineEnrollment() {
+  function openTailnet() {
+    window.ManagerTailnet.open(api, openMachineEnrollment, () => session);
+  }
+  function openMachineEnrollment(peer) {
     const opener = document.activeElement;
     const modal = el("dialog", undefined, "card");
     const title = el("h2", "Add machine");
@@ -2197,6 +2201,11 @@
       })()), editor);
     const host = field("Hostname or IP address", "host", "text", 253);
     const id = field("Machine ID (must match the remote helper)", "id", "text", 64);
+    if (typeof peer?.ip === "string") {
+      host.value = peer.ip;
+      if (/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(peer.name)) id.value = peer.name;
+      editor.append(text("Selected tailnet peer " + (peer.dns || peer.name) + ". Verify its SSH key independently."));
+    }
     const hostGuide = el("details", null, "machine-host-guide");
     const helperLabel = el("label", "Remote helper executable");
     const helperPath = el("input");
@@ -3222,7 +3231,8 @@
     if (tab === "Settings") {
       $("scope").textContent = "Configuration";
       out.dataset.settingsActive = tab;
-      settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: () => logout("Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
+      settingsDirty = window.ManagerSettings.render(out, { teamAccess, api, el, text, box, btn, accountChanged: message => logout(message || "Owner account changed. Sign in again."), openProductSettings: () => { navigate("Product settings"); focusContent(); } });
+      out.append(box("row", btn("Tailnet", openTailnet)));
       return;
     }
     if (tab === "Setup") {
@@ -3273,7 +3283,9 @@
       }
       return;
     }
-    if (tab === "Machines") out.append(btn("Add machine", openMachineEnrollment, "primary"));
+    if (tab === "Machines") out.append(box("row",
+      btn("Add machine", () => openMachineEnrollment(), "primary"),
+      btn("Tailnet", openTailnet)));
     const source = { Applications: "apps", Activity: "history" }[tab] || "fleet";
     if (!available[source]) {
       out.append(text(loading.has(source) ? `Checking ${sources[source]}…` : {
@@ -3793,6 +3805,7 @@
   };
   let authMode = "loading";
   let teamAccess = false;
+  let passkeysAvailable = false;
   const ownerRequest = async (path, body, bearer = "") => {
     const request = async signal => {
       const response = await fetch("/api/owner" + (path ? "/" + path : ""), {
@@ -3808,7 +3821,7 @@
       if (!response.ok) throw new Error(String(response.status));
       return response.status === 204 ? null : response.json();
     };
-    return desktop && ["", "logout", "login", "legacy-login"].includes(path)
+    return desktop && ["", "logout", "login", "verify", "legacy-login"].includes(path)
       ? desktopDeadline(request) : request();
   };
   function showAuth(mode) {
@@ -3843,6 +3856,7 @@
     $("signin-retry").hidden = !unavailable;
     $("signin-submit").disabled = mode === "loading" || mode === "unavailable";
     $("owner-enroll").hidden = mode !== "legacy";
+    $("passkey-login").hidden = !account || !passkeysAvailable || !window.ManagerFactors?.supported;
     toggleGenerated();
   }
   function toggleGenerated() {
@@ -3900,6 +3914,7 @@
     $("problem").textContent = "Checking your sign-in…";
     try {
       const result = await ownerRequest("", null, restored);
+      passkeysAvailable = result.webauthn === true;
       showAuth(result.mode);
       teamAccess = result.team_access === true;
       $("team-link").hidden = !teamAccess || desktop;
@@ -3937,6 +3952,24 @@
     window.addEventListener("focus", recheck);
     document.addEventListener("visibilitychange", recheck);
   }
+  $("passkey-login").onclick = async () => {
+    if (busy || authMode !== "account") return;
+    const username = $("owner-username").value.trim();
+    if (!username) { $("owner-username").reportValidity(); return; }
+    $("owner-password").value = "";
+    lock(true);
+    let token;
+    try {
+      const verify = body => ownerRequest("verify", body);
+      const step = await verify({op:"passkey",username});
+      const result = await window.ManagerFactors.complete(step,verify);
+      if (!opaqueSession(result.session)) throw new Error();
+      token = result.session;
+    } catch {
+      $("problem").textContent = "Passkey sign-in did not complete. Check your username and try again.";
+    } finally { lock(false); }
+    if (token) beginSession(token);
+  };
   $("signin").onsubmit = async (e) => {
     e.preventDefault();
     if (busy) return;
@@ -3956,7 +3989,7 @@
     if (desktop && !setup) $("problem").textContent = "Signing in…";
     let token;
     try {
-      const result = legacy
+      let result = legacy
         ? await ownerRequest("legacy-login", {}, typedKey)
         : await ownerRequest(setup ? "setup" : "login",
           generate ? { username, generate } : { username, password }, setup ? typedKey : "");
@@ -3973,6 +4006,10 @@
         $("problem").textContent = "Account created. Sign in with your username and password.";
         return;
       }
+      if (result.challenge) {
+        result = await window.ManagerFactors.complete(result, body => ownerRequest("verify",body));
+        if (result.changed) { $("problem").textContent = window.ManagerFactors.enrolled; return; }
+      }
       if (!opaqueSession(result.session)) throw new Error("Invalid session");
       token = result.session;
     } catch (error) {
@@ -3988,7 +4025,7 @@
             ? authMode === "enrollment"
               ? "Account setup did not complete. Check the one-time enrollment code or issue a new one on the host. Use a valid username and a password of at least 15 characters."
               : "Account setup did not complete. Check the setup key and use a valid username and a password of at least 15 characters."
-            : legacy ? "Could not sign in. Try again." : "Username or password not accepted.";
+            : legacy ? "Could not sign in. Try again." : "Sign-in failed. Check your credentials and verification method.";
       return;
     } finally {
       lock(false);

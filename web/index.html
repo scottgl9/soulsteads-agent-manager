@@ -13,6 +13,7 @@
     <link rel="stylesheet" href="/vault.css" />
     <link rel="stylesheet" href="/vault-provider.css" />
     <link rel="stylesheet" href="/skillstore-backup.css" />
+    <script defer src="/request-id.js"></script>
     <script defer src="/storage.js"></script>
     <script defer src="/containers.js"></script>
     <script defer src="/setup.js"></script>
@@ -24,6 +25,8 @@
     <script defer src="/software.js"></script>
     <script defer src="/config-storage.js"></script>
     <script defer src="/product-settings.js"></script>
+    <script defer src="/factors.js"></script>
+    <script defer src="/tailnet.js"></script>
     <link rel="stylesheet" href="/dashboard.css" />
     <script defer src="/dashboard.js"></script>
     <script defer src="/manager.js"></script>
@@ -70,6 +73,7 @@
           <button id="generated-saved" type="button">I saved it</button>
         </div>
         <p id="problem" role="status">Checking your sign-in…</p>
+        <button id="passkey-login" type="button" hidden>Sign in with a passkey</button>
         <button id="signin-submit" class="primary" disabled hidden>Sign in</button>
         <button id="signin-retry" class="primary" type="button" hidden>Try again</button>
         <button id="owner-enroll" type="button" hidden>Create an owner account</button>

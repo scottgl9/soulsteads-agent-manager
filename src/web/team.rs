@@ -1,5 +1,6 @@
 //! Team sessions can enter only this API. They never become owner or Vault sessions.
 use super::{App, Code, native_owner, owner};
+use crate::identity::factors::{Manage, Verify};
 use crate::identity::products::{Authorization, Exchange, TokenRequest};
 use crate::{
     identity::{Binding, Change, Principal, Role, Service},
@@ -18,17 +19,23 @@ use serde_json::{Value, json};
 use std::time::Duration;
 use uuid::Uuid;
 
+async fn page(State(app): State<App>) -> Html<String> {
+    let google = if app.team.as_ref().is_some_and(Service::google_enabled) {
+        r#"<p class="signin-help"><a id="google" href="/auth/google/start">Sign in with Google</a></p>"#
+    } else {
+        ""
+    };
+    let passkeys = if app.factors.supported() { "yes" } else { "no" };
+    Html(
+        include_str!("../../web/team.html")
+            .replace("<!-- google -->", google)
+            .replace("PASSKEY_SUPPORT", passkeys),
+    )
+}
+
 pub(super) fn routes() -> Router<super::Server> {
     Router::new()
-        .route(
-            "/team",
-            get(|State(app):State<App>| async move {
-                let google=if app.team.as_ref().is_some_and(Service::google_enabled) {
-                    r#"<p class="signin-help"><a id="google" href="/auth/google/start">Sign in with Google</a></p>"#
-                }else{""};
-                Html(include_str!("../../web/team.html").replace("<!-- google -->",google))
-            }),
-        )
+        .route("/team", get(page))
         .route(
             "/team.js",
             get(|| async {
@@ -38,13 +45,20 @@ pub(super) fn routes() -> Router<super::Server> {
                 )
             }),
         )
-        .route("/auth/google/start",get(google_start))
-        .route(crate::identity::google::CALLBACK,get(google_callback))
+        .route("/auth/google/start", get(google_start))
+        .route(crate::identity::google::CALLBACK, get(google_callback))
         .route("/api/identity/token", post(exchange))
         .route("/api/identity/introspect", post(introspect))
         .route("/api/identity/revoke", post(revoke))
         .route("/api/team/login", post(login))
-        .route("/api/team", post(request))
+        .route(
+            "/api/team/verify",
+            post(verify).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/api/team",
+            post(request).layer(axum::extract::DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/team-access", get(access).post(change))
 }
 
@@ -126,10 +140,14 @@ async fn login(
     Json(login): Json<super::OwnerLogin>,
 ) -> Result<Response, Code> {
     let session = service(&app)?
-        .login(login.username, login.password)
+        .login(&app.factors, login.username, login.password)
         .await
         .map_err(Code::from)?;
-    if app.direct_console {
+    login_reply(&app, session)
+}
+
+fn login_reply(app: &App, session: Value) -> Result<Response, Code> {
+    if app.direct_console || session.get("session").is_none() {
         return Ok(Json(session).into_response());
     }
     with_cookie(
@@ -138,6 +156,45 @@ async fn login(
             .as_str()
             .ok_or(Code::INTERNAL_SERVER_ERROR)?,
     )
+}
+const GOOGLE_FACTOR: &str = "__Host-soulsteads-factor";
+
+async fn verify(
+    State(app): State<App>,
+    headers: HeaderMap,
+    Json(proof): Json<Verify>,
+) -> Result<Response, Code> {
+    let service = service(&app)?;
+    if matches!(proof, Verify::Google) {
+        if app.direct_console || !service.google_enabled() {
+            return Err(Code::NOT_FOUND);
+        }
+        let mut ids = headers
+            .get_all("cookie")
+            .iter()
+            .filter_map(|h| h.to_str().ok())
+            .flat_map(|s| s.split(';'))
+            .filter_map(|v| v.trim().split_once('='))
+            .filter_map(|(k, v)| (k == GOOGLE_FACTOR).then_some(v));
+        // The team page also checks for a continuation on ordinary visits.
+        let Some(value) = ids.next() else {
+            return Ok(Json(Value::Null).into_response());
+        };
+        let id = Uuid::parse_str(value).map_err(|_| Code::UNAUTHORIZED)?;
+        if ids.next().is_some() {
+            return Err(Code::UNAUTHORIZED);
+        }
+        let options = app.factors.resume_google(id).map_err(Code::from)?;
+        return super::desktop::with_cookie(
+            Json(options).into_response(),
+            format!("{GOOGLE_FACTOR}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"),
+        );
+    }
+    let result = service
+        .verify_factor(&app.factors, proof)
+        .await
+        .map_err(Code::from)?;
+    login_reply(&app, result)
 }
 fn credential(app: &App, headers: &HeaderMap) -> Result<String, Code> {
     let token = if app.direct_console {
@@ -175,6 +232,9 @@ fn credential(app: &App, headers: &HeaderMap) -> Result<String, Code> {
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Session,
+    Factors {
+        action: Manage,
+    },
     Authorize {
         binding: Uuid,
         request: Authorization,
@@ -199,7 +259,14 @@ async fn request(
     headers: HeaderMap,
     Json(input): Json<Request>,
 ) -> Response {
-    let clear = !app.direct_console && matches!(input, Request::Logout);
+    let clear = !app.direct_console
+        && matches!(
+            input,
+            Request::Logout
+                | Request::Factors {
+                    action: Manage::Confirm { .. } | Manage::Remove { .. }
+                }
+        );
     match handle(app, headers, input).await {
         Ok(reply) if clear => with_cookie(Json(reply).into_response(), "").into_response(),
         Ok(reply) => Json(reply).into_response(),
@@ -231,6 +298,12 @@ async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, C
         return Ok(json!({"ok":true}));
     }
     let principal = service.session(&token).await.map_err(Code::from)?;
+    if let Request::Factors { action } = input {
+        return service
+            .manage_factor(&app.factors, &token, action)
+            .await
+            .map_err(Code::from);
+    }
     let id = match &input {
         Request::Session => {
             let assignments = principal
@@ -244,7 +317,7 @@ async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, C
         | Request::History { binding }
         | Request::Control { binding, .. } => *binding,
         Request::Authorize { binding, .. } => *binding,
-        Request::Logout => unreachable!(),
+        Request::Logout | Request::Factors { .. } => unreachable!(),
     };
     let Ok(g) = grant(&principal, id) else {
         service
@@ -267,7 +340,10 @@ async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, C
             g.role == Role::Operator
                 && matches!(action, Action::Start | Action::Stop | Action::Restart)
         }
-        Request::Session | Request::Logout | Request::Authorize { .. } => false,
+        Request::Session
+        | Request::Factors { .. }
+        | Request::Logout
+        | Request::Authorize { .. } => false,
     };
     if !permitted {
         service
@@ -416,14 +492,34 @@ async fn google_callback(
     if ids.next().is_some() {
         return Err(Code::UNAUTHORIZED);
     }
-    let (destination,token)=match service.finish_google(&app.origin,id,uri.query().unwrap_or("")).await{
-        Ok(value)=>value,
-        Err(e)=>return Ok((Code::from(e),"Google sign-in could not be completed. Check your team assignment and return to /team.").into_response())
+    let (destination, token) = match service
+        .finish_google(&app.factors, &app.origin, id, uri.query().unwrap_or(""))
+        .await
+    {
+        Ok(value) => value,
+        Err(e) => return Ok((
+            Code::from(e),
+            "Google sign-in could not be completed. Check your team assignment and return to /team.",
+        ).into_response()),
     };
-    let mut response = with_cookie(
-        axum::response::Redirect::to(&destination).into_response(),
-        &token,
-    )?;
+    let redirect = axum::response::Redirect::to(&destination).into_response();
+    let mut response = if let Some(id) = token["challenge"].as_str() {
+        let mut res = with_cookie(redirect, "")?;
+        let mut cookie = axum::http::HeaderValue::from_str(&format!(
+            "{GOOGLE_FACTOR}={id}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=120"
+        ))
+        .map_err(|_| Code::INTERNAL_SERVER_ERROR)?;
+        cookie.set_sensitive(true);
+        res.headers_mut().append("set-cookie", cookie);
+        res
+    } else {
+        with_cookie(
+            redirect,
+            token["session"]
+                .as_str()
+                .ok_or(Code::INTERNAL_SERVER_ERROR)?,
+        )?
+    };
     response.headers_mut().append(
         "set-cookie",
         axum::http::HeaderValue::from_static(

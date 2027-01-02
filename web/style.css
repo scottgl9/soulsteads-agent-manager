@@ -1569,3 +1569,37 @@ iframe {
 .team-access .row { gap: 12px; margin-block: 10px; }
 .team-access label { display: grid; gap: 4px; min-width: 0; }
 .team-access select, .team-access input { max-width: 100%; }
+
+#passkey-login { margin-bottom: 10px; }
+.factor-settings { margin-top: 18px; }
+.factor-settings > div, .factor-dialog[open], .factor-dialog form {
+  display: grid;
+  gap: 14px;
+}
+.factor-settings .row, .factor-settings form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.factor-settings input, .factor-dialog input { display: block; margin-top: 6px; width: 100%; }
+.factor-dialog input { font-size: 1.2rem; letter-spacing: .2em; }
+.factor-dialog canvas { width: min(100%, 240px); margin: auto; image-rendering: pixelated; }
+.factor-dialog code { display: block; padding: 8px; overflow-wrap: anywhere; }
+.mfa-policy > div, .mfa-policy fieldset { display: grid; gap: 10px; min-width: 0; }
+.mfa-policy fieldset { border: 1px solid var(--line); border-radius: 8px; }
+.mfa-policy label { display: flex; gap: 8px; align-items: center; overflow-wrap: anywhere; }
+.mfa-policy input[type="checkbox"] { width: auto; margin: 0; }
+.mfa-policy button { justify-self: start; }
+.mfa-policy .row { margin-block: 10px; gap: 14px; flex-wrap: wrap; }
+
+#tailnet {
+  width: min(600px, 95vw);
+  max-height: 88vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+#tailnet .row, #tailnet details { margin: 14px 0; }
+#tailnet label { display: block; margin: 12px 0; }
+#tailnet label[hidden] { display: none; }
+#tailnet input, #tailnet select { display: block; margin-top: 6px; width: 100%; }

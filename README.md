@@ -31,6 +31,7 @@ In **Overview**, inspect a missing Model Router path. Then open **Agents** and s
 
 - **Find an agent’s dependencies.** See its registered machines, services and configuration resources together.
 - **Plan a service restart.** Check the agents that share a gateway and use only controls you have permission to operate.
+- **Connect over a tailnet.** [Register a hostname with Tailscale or Headscale](docs/tailnet.md), choose a peer for SSH or allow private access to Manager.
 - **Start small.** Enroll one machine in read-only mode, then add other machines or authorized controls when needed.
 
 ### Before you restart a shared gateway
@@ -90,6 +91,7 @@ To set up the persistent user service, use the first Bash command above or [star
 
 ## Guides
 
+- [Protect your account with passkeys and authenticator codes](docs/sign-in-security.md)
 - [Set up team roles with PostgreSQL or OpenLDAP](docs/team-access.md) · [Active Directory and Google](docs/federated-login.md) · [Manage sign-in across products](docs/managed-products.md)
 - <a id="additional-machines"></a>[Connect another machine over SSH](docs/operations.md#additional-machines)
 - <a id="node-helper"></a>[Choose which profiles and services to manage](docs/operations.md#node-helper)

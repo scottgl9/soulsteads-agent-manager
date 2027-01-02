@@ -149,8 +149,8 @@ impl Service {
         .await?;
         let rows=tx.execute("INSERT INTO product_access(digest,session_digest,binding,challenge,expires_at)
             SELECT $1,s.digest,$2,$3,clock_timestamp()+interval '60 seconds' FROM sessions s
-            WHERE s.digest=$4 AND s.account=$5 AND s.audience=$6 AND s.expires_at>clock_timestamp()",
-            &[&hash(&code),&g.id,&request.code_challenge,&digest(token)?,&g.account,&self.cfg.audience]).await?;
+            WHERE s.digest=$4 AND s.account=$5 AND s.audience=$6 AND s.provider_tag=$7 AND s.expires_at>clock_timestamp()",
+            &[&hash(&code),&g.id,&request.code_challenge,&digest(token)?,&g.account,&self.cfg.audience,&self.session_tag()?]).await?;
         if rows != 1 {
             return Err(Error::Denied);
         }
@@ -199,7 +199,7 @@ impl Service {
                     &self.cfg.audience,
                     &app.scope(),
                     &app.policy(),
-                    &self.cfg.provider_tag(),
+                    &self.session_tag()?,
                 ],
             )
             .await?
@@ -232,7 +232,7 @@ impl Service {
                     &self.cfg.audience,
                     &app.scope(),
                     &app.policy(),
-                    &self.cfg.provider_tag(),
+                    &self.session_tag()?,
                 ],
             )
             .await?;

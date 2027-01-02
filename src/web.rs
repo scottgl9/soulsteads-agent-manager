@@ -11,6 +11,7 @@ mod team;
 mod widgets;
 use crate::{
     disk::Store as StorageStore,
+    identity::factors::{Engine, Manage, Verify},
     messaging_artifact::NativeProduct,
     node::{
         Request as NodeRequest,
@@ -75,6 +76,8 @@ impl Shared {
 }
 
 struct Shared {
+    tailnet: crate::tailnet::Listeners,
+    factors: Engine,
     team: Option<crate::identity::Service>,
     paths: ManagerPaths,
     current_fleet: std::sync::Mutex<Arc<Fleet>>,
@@ -1092,6 +1095,9 @@ async fn owner_status(
 ) -> Result<Json<Value>, Code> {
     let setup = owner::setup(app.paths.state()).map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let mut result = json!({"mode": setup});
+    if app.factors.supported() {
+        result["webauthn"] = json!(true);
+    }
     if app.team.is_some() && setup == owner::Setup::Account {
         result["team_access"] = json!(true);
     }
@@ -1196,7 +1202,125 @@ async fn owner_login(
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
     .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
     let binding = valid.ok_or(Code::UNAUTHORIZED)?;
+    if let Some(step) =
+        owner::second_step(app.paths.state(), &app.factors, binding).map_err(Code::from)?
+    {
+        return Ok(Json(step).into_response());
+    }
     issue_session(&app, &headers, owner::Setup::Account, Some(binding))
+}
+
+async fn owner_verify(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(verify): Json<Verify>,
+) -> Result<Response, Code> {
+    let slot = owner_auth_slot(&app, matches!(verify, Verify::Passkey { .. }))?;
+    let worker = app.clone();
+    let verified = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        owner::verify_factor(worker.paths.state(), &worker.factors, verify)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+    .map_err(Code::from)?;
+    match verified {
+        owner::SignIn::Challenge(options) => Ok(Json(options).into_response()),
+        owner::SignIn::Complete(binding) => {
+            issue_session(&app, &headers, owner::Setup::Account, Some(binding))
+        }
+    }
+}
+
+fn recent_owner(app: &App, headers: &axum::http::HeaderMap) -> Result<[u8; 32], Code> {
+    let desktop = desktop::request(app, headers, "POST")?;
+    let token = desktop::credential(headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
+    let sessions = app
+        .owner_sessions
+        .lock()
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+    let binding = owner::binding(app.paths.state())
+        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        .ok_or(Code::UNAUTHORIZED)?;
+    if !sessions.active_bound(&token, owner::Setup::Account, Some(binding)) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    if !sessions.recent(&token) {
+        return Err(Code::CONFLICT);
+    }
+    Ok(binding)
+}
+
+async fn mfa_policy(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+) -> Result<Json<Value>, Code> {
+    let token = native_owner(&app, &headers)?;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let state = owner::mfa_state(app.paths.state()).map_err(Code::from)?;
+    Ok(Json(json!(state)))
+}
+
+async fn change_mfa_policy(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(state): Json<crate::identity::mfa_policy::State>,
+) -> Result<Json<Value>, Code> {
+    let binding = recent_owner(&app, &headers)?;
+    let mut team = state.policy.clone();
+    team.owner = false;
+    if team != Default::default() {
+        app.team
+            .as_ref()
+            .ok_or(Code::BAD_REQUEST)?
+            .validate_policy(&state.policy)
+            .await
+            .map_err(Code::from)?;
+    }
+    if recent_owner(&app, &headers)? != binding {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let result = owner::save_mfa_policy(
+        app.paths.state(),
+        Some(binding),
+        state.revision,
+        state.policy,
+    )
+    .map_err(Code::from)?;
+    Ok(Json(json!({"changed":result.revision!=state.revision})))
+}
+
+async fn owner_factors(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    Json(action): Json<Manage>,
+) -> Result<Json<Value>, Code> {
+    let desktop = desktop::request(&app, &headers, "POST")?;
+    let token = desktop::credential(&headers, desktop.as_ref()).ok_or(Code::UNAUTHORIZED)?;
+    let slot = owner_auth_slot(&app, false)?;
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let sessions = app
+            .owner_sessions
+            .lock()
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        let binding = owner::binding(app.paths.state())
+            .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+            .ok_or(Code::UNAUTHORIZED)?;
+        if !sessions.active_bound(&token, owner::Setup::Account, Some(binding)) {
+            return Err(Code::UNAUTHORIZED);
+        }
+        if !matches!(action, Manage::Status) && !sessions.recent(&token) {
+            return Err(Code::CONFLICT);
+        }
+        owner::manage_factor(app.paths.state(), &app.factors, binding, &token, action)
+            .map(Json)
+            .map_err(Code::from)
+    })
+    .await
+    .map_err(|_| Code::SERVICE_UNAVAILABLE)?
 }
 
 async fn owner_change(
@@ -1300,15 +1424,81 @@ fn legacy_bearer(app: &App, headers: &axum::http::HeaderMap) -> bool {
         .is_some_and(|v| bool::from(app.auth.as_bytes().ct_eq(v.as_bytes())))
 }
 
+async fn tailnet(
+    State(app): State<App>,
+    headers: axum::http::HeaderMap,
+    remote: Option<Extension<crate::tailnet::Remote>>,
+    Json(action): Json<crate::tailnet::Action>,
+) -> Result<Json<Value>, Code> {
+    let token = native_owner(&app, &headers)?;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let write = !matches!(action, crate::tailnet::Action::Status);
+    if write && remote.is_some() {
+        return Err(Code::FORBIDDEN);
+    }
+    let recent = recent_owner(&app, &headers);
+    if write {
+        recent?;
+    }
+    let interactive = remote.is_none() && recent.is_ok();
+    let result = crate::tailnet::perform(app.paths.state(), action, interactive).await;
+    if !session_active(&app, &token, owner::Setup::Account) {
+        return Err(Code::UNAUTHORIZED);
+    }
+    let mut response = match result {
+        Ok(reply) => reply,
+        Err(error) => return Ok(Json(json!({"error":error.to_string()}))),
+    };
+    response["listeners"] = json!(app.tailnet.urls());
+    response["can_manage"] = json!(remote.is_none());
+    response["can_bind"] = json!(remote.is_none() && app.direct_console);
+    Ok(Json(response))
+}
+
 async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response {
     let h = req.headers();
-    let same_origin = h.get("origin").is_some_and(|v| v == app.origin.as_str());
     let path = req.uri().path();
+    let remote = req.extensions().get::<crate::tailnet::Remote>();
+    let remote_origin = if let Some(tailnet) = remote {
+        let Some(origin) = h
+            .get("host")
+            .and_then(|h| h.to_str().ok())
+            .and_then(|h| tailnet.origin(h))
+        else {
+            return Code::FORBIDDEN.into_response();
+        };
+        let Some(axum::extract::ConnectInfo(peer)) = req
+            .extensions()
+            .get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+            .copied()
+        else {
+            return Code::FORBIDDEN.into_response();
+        };
+        if h.contains_key("x-soulsteads-desktop")
+            || legacy_bearer(&app, h)
+            || matches!(
+                path,
+                "/api/owner/setup" | "/api/owner/legacy-login" | crate::local_registration::PATH
+            )
+            || !matches!(owner::setup(app.paths.state()), Ok(owner::Setup::Account))
+            || !tailnet.permits(app.paths.state(), peer).await
+        {
+            return Code::FORBIDDEN.into_response();
+        }
+        Some(origin)
+    } else {
+        None
+    };
+    let same_origin = h
+        .get("origin")
+        .is_some_and(|v| v == remote_origin.as_deref().unwrap_or(&app.origin));
     let ui_entry = path == "/";
-    // Nothing outside these two method/path pairs accepts a team credential.
+    // The team plane never accepts an owner or Vault session.
     let team_request = app.team.is_some()
         && req.method() == "POST"
-        && matches!(path, "/api/team" | "/api/team/login");
+        && matches!(path, "/api/team" | "/api/team/login" | "/api/team/verify");
     let product_request = app.team.as_ref().is_some_and(|s| s.has_products())
         && !app.direct_console
         && req.method() == "POST"
@@ -1321,7 +1511,10 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
         ("GET", "/api/owner")
             | (
                 "POST",
-                "/api/owner/setup" | "/api/owner/login" | "/api/owner/legacy-login"
+                "/api/owner/setup"
+                    | "/api/owner/login"
+                    | "/api/owner/legacy-login"
+                    | "/api/owner/verify"
             )
     );
     let desktop = desktop::request(&app, h, req.method().as_str());
@@ -1367,7 +1560,7 @@ async fn gate(State(app): State<App>, mut req: Request, next: Next) -> Response 
     let mut res = if desktop.is_err()
         || (path == crate::local_registration::PATH && !local_open)
         || (!local_open
-            && (h.get("host").is_none_or(|v| v != app.host.as_str())
+            && ((remote.is_none() && h.get("host").is_none_or(|v| v != app.host.as_str()))
                 || ((h.contains_key("origin") || protected_write) && !same_origin)))
     {
         Code::FORBIDDEN.into_response()
@@ -1890,6 +2083,8 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         Router::new()
     };
     let app = Arc::new(Shared {
+        tailnet: Default::default(),
+        factors: Engine::new(paths.state(), &console),
         team,
         csp: app_login::csp(&fleet, direct_console)?,
         direct_console,
@@ -1950,11 +2145,53 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .route("/api/owner", get(owner_status))
         .route("/api/owner/setup", post(owner_setup))
         .route("/api/owner/login", post(owner_login))
+        .route(
+            "/api/owner/mfa-policy",
+            get(mfa_policy)
+                .post(change_mfa_policy)
+                .layer(DefaultBodyLimit::max(96 * 1024)),
+        )
+        .route(
+            "/api/owner/verify",
+            post(owner_verify).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
+        .route(
+            "/api/owner/factors",
+            post(owner_factors).layer(DefaultBodyLimit::max(32 * 1024)),
+        )
         .route("/api/owner/change", post(owner_change))
         .route("/api/owner/legacy-login", post(legacy_login))
         .route("/api/owner/logout", post(owner_logout))
         .layer(DefaultBodyLimit::max(4096));
     let router = Router::new()
+        .route(
+            "/request-id.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/request-id.js"),
+                )
+            }),
+        )
+        .route("/api/tailnet", post(tailnet))
+        .route(
+            "/tailnet.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/tailnet.js"),
+                )
+            }),
+        )
+        .route(
+            "/factors.js",
+            get(|| async {
+                (
+                    [("content-type", "text/javascript; charset=utf-8")],
+                    include_str!("../web/factors.js"),
+                )
+            }),
+        )
         .route(
             "/local-setup.js",
             get(|| async {
@@ -2272,7 +2509,12 @@ pub async fn serve(root: PathBuf, port: u16) -> Result<()> {
         .merge(hermes_skillstore_plugin::routes())
         .layer(DefaultBodyLimit::max(4096))
         .layer(middleware::from_fn_with_state(Server(app.clone()), gate))
-        .with_state(Server(app));
+        .with_state(Server(app.clone()));
+    if direct_console {
+        app.tailnet
+            .watch(app.paths.state().to_owned(), actual_port, router.clone());
+    }
+
     println!("http://{host}");
     axum::serve(listener, router).await?;
     Ok(())

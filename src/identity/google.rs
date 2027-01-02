@@ -201,10 +201,11 @@ impl Service {
 
     pub(crate) async fn finish_google(
         &self,
+        engine: &super::factors::Engine,
         origin: &str,
         id: &str,
         query: &str,
-    ) -> Result<(String, String)> {
+    ) -> Result<(String, serde_json::Value)> {
         #[derive(Deserialize)]
         struct Token {
             id_token: String,
@@ -250,14 +251,8 @@ impl Service {
         .await?;
         let keys = json(client.get("https://www.googleapis.com/oauth2/v3/certs")).await?;
         let subject = google.verify(&token.id_token, keys, &flow.nonce)?;
-        let session = self.google_session(&subject).await?;
-        Ok((
-            flow.destination,
-            session["session"]
-                .as_str()
-                .ok_or(Error::Unavailable)?
-                .to_owned(),
-        ))
+        let result = self.google_session(engine, &subject).await?;
+        Ok((flow.destination, result))
     }
 }
 

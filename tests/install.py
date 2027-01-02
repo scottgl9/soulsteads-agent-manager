@@ -529,7 +529,8 @@ def test_no_login_session():
             env = install_environment(home, platform)
             (home / manager).write_text('#!/bin/sh\nexit 1\n')
             before = set(home.rglob('*'))
-            result = subprocess.run(['/bin/bash', '-s'], input=(ROOT / 'install.sh').read_text(),
+            # Explicit service installation still requires a login session.
+            result = subprocess.run(['/bin/bash', '-s', '--', '--release'], input=(ROOT / 'install.sh').read_text(),
                                     env=env, cwd=home, capture_output=True, text=True, timeout=10)
             assert result.returncode == 1, result.stderr
             assert hint in result.stderr and 'Nothing was installed.' in result.stderr, result.stderr
@@ -594,19 +595,16 @@ else:
 
 def test_documented_download():
     public_url = 'https://raw.githubusercontent.com/soulsteads/soulsteads-agent-manager/main/install.sh'
-    snippets = []
-    for doc, cli_only in (('README.md', False), ('docs/service.md', False), ('README.md', True), ('docs/service.md', True)):
-        command = f'curl -fsSL {public_url} | bash'
-        if cli_only:
-            command += ' -s -- --cli-only'
-        text = (ROOT / doc).read_text()
-        assert text.splitlines().count(command) == 1, (doc, command)
-        snippets.append((cli_only, command))
+    command = f'curl -fsSL {public_url} | bash'
+    for doc in ('README.md', 'docs/service.md'):
+        assert (ROOT / doc).read_text().splitlines().count(command) == 1, (doc, command)
+    assert 'bash install.sh --cli-only' in (ROOT / 'docs/service.md').read_text().splitlines()
+    snippets = [(False, command), (True, command + ' -s -- --cli-only')]
 
     for locale in ('de', 'es', 'fr', 'id', 'ja', 'pt-BR', 'ru', 'zh-CN'):
         text = (ROOT / f'README.{locale}.md').read_text().splitlines()
         assert text.count(f'curl -fsSL {public_url} | bash') == 1, locale
-        assert text.count(f'curl -fsSL {public_url} | bash -s -- --cli-only') == 1, locale
+        assert text.count(f'curl -fsSL {public_url} | bash -s -- --cli-only') == 0, locale
     assert not (ROOT / 'scripts/install-release.sh').exists()
     source = (ROOT / 'install.sh').read_bytes()
     assert source.endswith(b'\n}\n')
@@ -635,8 +633,8 @@ def test_documented_download():
         env = install_environment(home, host_platform.system())
         env.update(TMPDIR=str(downloads), NO_PROXY='127.0.0.1', no_proxy='127.0.0.1')
         fixture_release_metadata(home)
-        # On the default service path, a controlled missing login session
-        # proves the authentic complete payload executes without starting a job.
+        # Without a service manager the plain installer prepares a foreground
+        # launch. It must reject the corrupt fixture archive before publication.
         for manager in ('systemctl', 'launchctl'):
             (home / manager).write_text('#!/bin/sh\nexit 1\n')
         before = set(home.rglob('*'))
@@ -668,7 +666,7 @@ def test_documented_download():
                     assert result.returncode == 0 and b'v0.2.0' in result.stdout, result.stderr
                     assert b'SHA-256:' in result.stdout, result.stdout
                 else:
-                    assert result.returncode != 0 and b'Nothing was installed.' in result.stderr, result.stderr
+                    assert result.returncode != 0 and b'checksum did not match' in result.stderr, result.stderr
                 assert set(home.rglob('*')) == before
         finally:
             server.shutdown()
@@ -732,6 +730,7 @@ def test_cli_platform_and_option_scope():
             assert f'{NAME}-v0.2.0-{platform}.tar.gz'.encode() in result.stdout and digest.encode() in result.stdout
             assert set(home.rglob('*')) == before
         for args in (['--cli-only', '--prepare'], ['--prepare', '--cli-only'],
+                     ['--cli-only', '--bind-tailnet'], ['--tailnet-hostname', 'manager'],
                      ['--cli-only', '--binary', str(BINARY)], ['--cli-only', '--cli-only'],
                      ['--cli-only', '--source', '--version', 'v0.2.0'],
                      ['--version', 'v0.2.0', '--source'], ['--release', '--source']):

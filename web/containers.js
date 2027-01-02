@@ -588,7 +588,7 @@ function containerView(root, hooks) {
       return;
     }
     const current = session;
-    const ticket = crypto.randomUUID();
+    const ticket = window.managerRequestId();
     const target = { node: intent.node, id: intent.id, ticket };
     const localReceipt = { ...target, action: `container_${intent.action}`, revision: intent.revision };
     closeConfirmation(false);

@@ -7,6 +7,8 @@ This guide covers the source build. Use a private test deployment before enablin
 - **Unmanaged** installations keep their existing local account setup. Manager requires no identity database, directory or extra service. Leave `team-access.json` absent.
 - **Managed** installations use Manager for human authentication. Manager checks passwords, OpenLDAP, Active Directory or Google, stores assignments in PostgreSQL and revokes sessions. Each product must implement and explicitly enable the [managed sign-in contract](managed-sign-in.md). Enrolling a machine, adding an app URL or installing Manager does not change a product's login.
 
+Owners and team members can [add passkeys and authenticator codes](sign-in-security.md). Managed products use the same verified session.
+
 The existing Manager owner administers access and retains recovery access. Never distribute the owner password or host API key to teammates. Keep the Manager listener on loopback. Use the existing [HTTPS origin setting](service.md) and a private TLS reverse proxy for network access. Preserve Host and Origin and exclude login requests, authorization codes and tokens from logs.
 
 ## Prepare PostgreSQL
@@ -47,7 +49,7 @@ Supply the following fields. Replace the host and password in the private file. 
 }
 ```
 
-For a previous version 1 schema, [upgrade the store](federated-login.md#upgrade-an-earlier-team-database) first. For a new installation, initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
+For a version 1 or 2 schema, [upgrade the store](federated-login.md#upgrade-an-earlier-team-database) first. For a new installation, initialize the empty schema once and create a named account. Passwords require 15 or more characters and at most 512 UTF-8 bytes. Manager uses salted Argon2id verifiers.
 
 ```bash
 soulsteads-agent-manager team "$ROOT" init

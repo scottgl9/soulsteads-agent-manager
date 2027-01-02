@@ -16,6 +16,12 @@ pub(crate) enum Action {
         port: u16,
         #[arg(long)]
         require_setup_code: bool,
+        /// Also listen on this host's Tailscale or Headscale address after owner setup.
+        #[arg(long)]
+        bind_tailnet: bool,
+        /// Set the device hostname. Use auto for a stable generated name.
+        #[arg(long, requires = "bind_tailnet")]
+        tailnet_hostname: Option<String>,
     },
     Start,
     Stop,
@@ -56,6 +62,8 @@ pub(crate) fn run(action: Action) -> Result<()> {
     if let Action::Install {
         port,
         require_setup_code,
+        bind_tailnet,
+        tailnet_hostname,
     } = action
     {
         let mut command = Command::new("/bin/bash");
@@ -71,6 +79,12 @@ pub(crate) fn run(action: Action) -> Result<()> {
         }
         if require_setup_code {
             command.arg("--require-setup-code");
+        }
+        if bind_tailnet {
+            command.arg("--bind-tailnet");
+        }
+        if let Some(name) = tailnet_hostname {
+            command.arg("--tailnet-hostname").arg(name);
         }
         let mut child = command
             .stdin(Stdio::piped())

@@ -1,6 +1,8 @@
 //! Opt-in team identity. The local owner and trusted host keep separate credentials.
 mod config;
+pub(crate) mod factors;
 pub(crate) mod google;
+pub(crate) mod mfa_policy;
 pub(crate) mod products;
 mod service;
 
@@ -62,7 +64,7 @@ pub(crate) struct Args {
 enum Command {
     /// Initialize an empty soulsteads_identity schema once.
     Init,
-    /// Upgrade a v1 team store, preserving accounts and ending active sessions.
+    /// Upgrade a v1 or v2 team store, preserving accounts and ending active sessions.
     Upgrade,
     /// Inspect available targets and the current role assignments.
     Access,
@@ -93,6 +95,8 @@ enum Command {
         #[arg(long)]
         password_stdin: bool,
     },
+    /// Recover a team account by clearing all factors and revoking sessions.
+    ResetFactors { username: String },
     /// Replace a local password and revoke active sessions.
     ResetPassword {
         username: String,
@@ -226,6 +230,7 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
             None,
             None,
         ),
+        Command::ResetFactors { username } => (username, "reset_factors", None, None, None, None),
         Command::Disable { username } => (username, "disable", None, None, None, None),
         Command::Enable { username } => (username, "enable", None, None, None, None),
         Command::RevokeSessions { username } => {
@@ -235,6 +240,8 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
             let sql = if matches!(command, Command::List) {
                 "SELECT json_build_object('id',id,'username',username,'enabled',enabled,
                  'directory',ldap_uuid IS NOT NULL OR ad_guid IS NOT NULL,
+                 'totp',(factors::json->>'otp') IS NOT NULL,
+                 'passkeys',coalesce(json_array_length(factors::json->'keys'),0),
                  'provider',CASE WHEN ad_guid IS NOT NULL THEN 'active_directory' WHEN ldap_uuid IS NOT NULL THEN 'openldap' WHEN google_sub IS NOT NULL THEN 'google' ELSE 'password' END)::text FROM accounts ORDER BY username"
             } else {
                 "SELECT row_to_json(e)::text FROM events e ORDER BY id DESC LIMIT 100"
@@ -284,6 +291,12 @@ async fn administer(mut client: Client, cfg: &Config, command: Command) -> Resul
                 )
                 .await?;
             }
+            "reset_factors" => {
+                tx.execute("DELETE FROM passkey_owners WHERE account=$1", &[&id])
+                    .await?;
+                tx.execute("UPDATE accounts SET factors=NULL WHERE id=$1", &[&id])
+                    .await?;
+            }
             "password_reset" => {
                 let updated = tx
                     .execute(
@@ -323,6 +336,7 @@ async fn execute(args: Args) -> Result<()> {
         )
         .await?;
         tx.batch_execute(include_str!("providers.sql")).await?;
+        tx.batch_execute(include_str!("factors.sql")).await?;
         event(&tx, &cfg, "manager-host", "initialize", None).await?;
         tx.commit().await?;
         println!("Initialized the team identity schema.");
@@ -330,15 +344,19 @@ async fn execute(args: Args) -> Result<()> {
     }
     if matches!(args.command, Command::Upgrade) {
         let tx = client.transaction().await?;
-        tx.query_one(
-            "SELECT 1 FROM schema_version WHERE version=1 AND audience=$1 FOR UPDATE",
+        let version: i32 = tx.query_one(
+            "SELECT version FROM schema_version WHERE version IN (1,2) AND audience=$1 FOR UPDATE",
             &[&cfg.audience],
         )
-        .await?;
-        tx.batch_execute(include_str!("providers.sql")).await?;
+        .await?
+        .try_get(0)?;
+        if version == 1 {
+            tx.batch_execute(include_str!("providers.sql")).await?;
+        }
+        tx.batch_execute(include_str!("factors.sql")).await?;
         event(&tx, &cfg, "manager-host", "upgrade", None).await?;
         tx.commit().await?;
-        println!("Upgraded team identity to version 2 and ended previous sessions.");
+        println!("Upgraded team identity to version 3 and ended previous sessions.");
         return Ok(());
     }
     cfg.check_store(&client).await?;
@@ -349,7 +367,7 @@ async fn execute(args: Args) -> Result<()> {
         | Command::SetRole { .. } => {
             let fleet = crate::transport::Fleet::load(&crate::paths::ManagerPaths::user(&root))
                 .map_err(|_| Error::Invalid)?;
-            let service = Service::new(cfg)?;
+            let service = Service::new(cfg, &root)?;
             let change = match args.command {
                 Command::Access => {
                     println!("{}", service.list(&fleet).await?);

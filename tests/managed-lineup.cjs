@@ -30,7 +30,7 @@ delete process.env.FORGE_TEST_DATABASE_URL;
 assert.ok((!ldapId && !ldapPassword) || (ldapId && ldapPassword),
   "Set both TEAM_LDAP_UUID and TEAM_LDAP_PASSWORD for the disposable ivy user");
 const options={boardOnly,consoles:names,ownerSignout:process.argv.includes("--owner-signout"),
-  login:ldapId?"ldaps":"password",browserTls:"fixture-exception"};
+  login:ldapId?"ldaps":"password",totp:process.argv.includes("--totp"),browserTls:"fixture-exception"};
 const receipt=require("./managed-lineup-provenance.cjs").observe({
   binaries,manager,board,chat,fixture,boardOnly,names,expectedPath,options
 });
@@ -197,6 +197,15 @@ async function test(){
     assert.equal(login.status(),status);
   }
   console.log("PASS external accounts cannot reset to passwords, Google redirect and callback state, AD outage");
+  let authenticator;
+  if(options.totp){
+    await page.goto(mgr+"/team");
+    await page.getByLabel("Username").fill(username);
+    await page.getByLabel("Password").fill(ldapPassword || password);
+    await page.getByRole("button",{name:"Sign in",exact:true}).click();
+    await page.getByRole("button",{name:"Manage sign-in methods"}).click();
+    authenticator=await require("./totp-fixture.cjs").enrollAuthenticator(page);
+  }
   await page.goto(wb+"/");
   await page.getByText("Sign in with Agent Manager").click();
   await page.waitForURL(wb+"/human**");
@@ -207,6 +216,11 @@ async function test(){
   await page.getByLabel("Username").fill(username);
   await page.getByLabel("Password").fill(ldapPassword || password);
   await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  if(authenticator){
+    await page.getByLabel("Six-digit authenticator code").fill(require("./totp-fixture.cjs").code(authenticator.key));
+    assert.equal(await page.getByRole("button",{name:"Continue to "+wb}).count(),0);
+    await page.getByRole("button",{name:"Verify",exact:true}).click();
+  }
   await approve(wb);
   await page.waitForURL(wb+"/");
   const session=await request("/api/session");
@@ -215,7 +229,7 @@ async function test(){
   assert.equal((await request("/api/overview")).status,200);
   assert.equal((await request("/api/human/commands","POST",{})).status,403);
   assert.equal((await request("/api/human/accounts")).status,403);
-  console.log("PASS",ldapId ? "OpenLDAP" : "PostgreSQL password","sign-in through Manager");
+  console.log("PASS",ldapId ? "OpenLDAP" : "PostgreSQL password",authenticator ? "with TOTP through Manager" : "sign-in through Manager");
   console.log("PASS actual Workboard viewer login, local sign-in disabled, role enforcement");
   if(!boardOnly){
     await page.goto(msg+"/");
@@ -288,6 +302,7 @@ async function test(){
     await admin.getByText("Accounts and sign-in access").click();
     const row=admin.locator(".team-assignments details .row").filter({hasText:username+" · "});
     await row.getByText(username+" · 1 active session",{exact:true}).waitFor();
+    if(authenticator) await row.getByText("Authenticator",{exact:true}).waitFor();
     await row.getByRole("button",{name:"Sign out everywhere"}).click();
     await row.getByText(username+" · 0 active sessions",{exact:true}).waitFor();
     await admin.close();
