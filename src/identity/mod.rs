@@ -1,7 +1,9 @@
 //! Opt-in team identity. The local owner and trusted host keep separate credentials.
+pub(crate) mod authorization;
 mod config;
 pub(crate) mod factors;
 pub(crate) mod google;
+mod groups;
 pub(crate) mod mfa_policy;
 pub(crate) mod products;
 mod service;
@@ -64,7 +66,7 @@ pub(crate) struct Args {
 enum Command {
     /// Initialize an empty soulsteads_identity schema once.
     Init,
-    /// Upgrade a v1 or v2 team store, preserving accounts and ending active sessions.
+    /// Upgrade a v1, v2 or v3 team store, preserving accounts and ending active sessions.
     Upgrade,
     /// Inspect available targets and the current role assignments.
     Access,
@@ -74,7 +76,37 @@ enum Command {
         team: String,
         role: Role,
         scope: String,
+        #[arg(long)]
+        product_role: Option<String>,
     },
+    /// Replace the named product role and revoke the previous sessions.
+    SetProductRole { binding: Uuid, product_role: String },
+    /// Grant a local or application role to an external group.
+    MapGroup {
+        provider: String,
+        group: String,
+        team: String,
+        role: Role,
+        scope: String,
+        #[arg(long)]
+        product_role: Option<String>,
+    },
+    /// Remove a mapping and invalidate its derived access.
+    UnmapGroup { id: Uuid },
+    /// Refresh all directory memberships now.
+    SyncGroups,
+    /// Register an agent or service by its Gateway certificate and allowed routes.
+    RegisterWorkload {
+        client_id: String,
+        team: String,
+        kind: String,
+        agent: String,
+        fingerprint: String,
+        #[arg(long, required = true)]
+        route: Vec<String>,
+    },
+    /// Immediately deny this workload on its next authorization check.
+    RevokeWorkload { id: Uuid },
     /// Remove a role assignment by its immutable binding ID.
     Revoke { binding: Uuid },
     /// Replace a local service role, rotating the binding ID and ending all sessions.
@@ -337,6 +369,7 @@ async fn execute(args: Args) -> Result<()> {
         .await?;
         tx.batch_execute(include_str!("providers.sql")).await?;
         tx.batch_execute(include_str!("factors.sql")).await?;
+        tx.batch_execute(include_str!("authorization.sql")).await?;
         event(&tx, &cfg, "manager-host", "initialize", None).await?;
         tx.commit().await?;
         println!("Initialized the team identity schema.");
@@ -345,7 +378,7 @@ async fn execute(args: Args) -> Result<()> {
     if matches!(args.command, Command::Upgrade) {
         let tx = client.transaction().await?;
         let version: i32 = tx.query_one(
-            "SELECT version FROM schema_version WHERE version IN (1,2) AND audience=$1 FOR UPDATE",
+            "SELECT version FROM schema_version WHERE version IN (1,2,3) AND audience=$1 FOR UPDATE",
             &[&cfg.audience],
         )
         .await?
@@ -353,10 +386,13 @@ async fn execute(args: Args) -> Result<()> {
         if version == 1 {
             tx.batch_execute(include_str!("providers.sql")).await?;
         }
-        tx.batch_execute(include_str!("factors.sql")).await?;
+        if version < 3 {
+            tx.batch_execute(include_str!("factors.sql")).await?;
+        }
+        tx.batch_execute(include_str!("authorization.sql")).await?;
         event(&tx, &cfg, "manager-host", "upgrade", None).await?;
         tx.commit().await?;
-        println!("Upgraded team identity to version 3 and ended previous sessions.");
+        println!("Upgraded team identity to version 4 and ended previous sessions.");
         return Ok(());
     }
     cfg.check_store(&client).await?;
@@ -364,6 +400,12 @@ async fn execute(args: Args) -> Result<()> {
         Command::Access
         | Command::Grant { .. }
         | Command::Revoke { .. }
+        | Command::SetProductRole { .. }
+        | Command::RegisterWorkload { .. }
+        | Command::RevokeWorkload { .. }
+        | Command::MapGroup { .. }
+        | Command::UnmapGroup { .. }
+        | Command::SyncGroups
         | Command::SetRole { .. } => {
             let fleet = crate::transport::Fleet::load(&crate::paths::ManagerPaths::user(&root))
                 .map_err(|_| Error::Invalid)?;
@@ -378,9 +420,11 @@ async fn execute(args: Args) -> Result<()> {
                     team,
                     role,
                     scope,
+                    product_role,
                 } => {
                     let policy = service.policy(&fleet, &scope, role)?;
                     Change::Grant {
+                        product_role,
                         account,
                         team,
                         role,
@@ -388,6 +432,50 @@ async fn execute(args: Args) -> Result<()> {
                         policy,
                     }
                 }
+                Command::MapGroup {
+                    provider,
+                    group,
+                    team,
+                    role,
+                    scope,
+                    product_role,
+                } => {
+                    let policy = service.policy(&fleet, &scope, role)?;
+                    Change::MapGroup {
+                        provider,
+                        group,
+                        team,
+                        role,
+                        scope,
+                        product_role,
+                        policy,
+                    }
+                }
+                Command::UnmapGroup { id } => Change::UnmapGroup { id },
+                Command::SyncGroups => Change::SyncGroups,
+                Command::RegisterWorkload {
+                    client_id,
+                    team,
+                    kind,
+                    agent,
+                    fingerprint,
+                    route,
+                } => Change::RegisterWorkload {
+                    client_id,
+                    team,
+                    kind,
+                    agent,
+                    fingerprint,
+                    routes: route,
+                },
+                Command::RevokeWorkload { id } => Change::RevokeWorkload { id },
+                Command::SetProductRole {
+                    binding,
+                    product_role,
+                } => Change::SetProductRole {
+                    binding,
+                    product_role,
+                },
                 Command::Revoke { binding } => Change::Revoke { binding },
                 Command::SetRole { binding, role } => Change::SetRole { binding, role },
                 _ => unreachable!(),

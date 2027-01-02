@@ -10,7 +10,7 @@ Manager **Member** on an application grants sign-in. Never infer product roles f
 
 ## Prepare the installation
 
-1. Set up [team access](team-access.md), including the PostgreSQL schema and verified TLS. Version 1 and 2 deployments need the [version 3 upgrade](federated-login.md#upgrade-an-earlier-team-database). Configure OpenLDAP, Active Directory or Google at Manager as needed.
+1. Set up [team access](team-access.md), including the PostgreSQL schema and verified TLS. Version 1, 2 and 3 deployments need the [version 4 upgrade](federated-login.md#upgrade-an-earlier-team-database). Configure OpenLDAP, Active Directory or Google at Manager as needed.
 2. Provision the local roles below in a private environment. Choose the least privileged account for each person. Record its exact name and the immutable account ID returned by `soulsteads-agent-manager team "$ROOT" list`. Keep emergency administration separate from normal browser access.
 3. Assign each service a distinct HTTPS **hostname**. Ports alone do not isolate browser cookies. Forward every path, including `/auth/manager/start` and `/auth/manager/callback`, to the same product instance. Preserve Host, Origin, cookies and Authorization. Strip proxy identity assertions, disable caching and keep callback queries, form bodies and credentials out of logs. Keep upstreams private. Set `SOULSTEADS_MANAGER_HTTPS_ORIGIN` on Manager.
 4. [Register each instance](managed-sign-in.md#register-a-confidential-web-application) with a unique client ID, secret digest and exact callback. Grant the intended team members `member` on that instance's `app:CLIENT_ID`. Restart Manager after editing its profile. The product origin must match its registration without a trailing slash.
@@ -30,7 +30,7 @@ Manager **Member** on an application grants sign-in. Never infer product roles f
 }
 ```
 
-Use Manager's exact `audience` for `issuer`. Keep each subject and local account unique. A single-owner service accepts exactly one pair. Adding a grant without the mapping, or a mapping without a grant, gives no access.
+Use Manager's exact `audience` for `issuer`. Keep each local account unique. For [named roles](managed-authorization.md), repeat a subject only with a distinct role and account. A single-owner service accepts exactly one pair. Adding a grant without the mapping, or a mapping without a grant, gives no access.
 
 ## Configure each service
 
@@ -61,7 +61,7 @@ Agent Home and Harness run in a local user or agent context. Computer's local vi
 
 ## Run the coordinated acceptance test
 
-Use sibling source checkouts, the locked debug builds of the products above and Manager, and the Messaging `acp-fixture` binary. Build Skillstore in its `rust` directory. Install Node.js with Playwright, Chromium, OpenSSL and Python 3. Provide a disposable, initialized version 3 Manager profile with a test PostgreSQL database, a separate empty PostgreSQL database for Forge through `FORGE_TEST_DATABASE_URL`, and a private scratch parent through `TEST_HOME`. Set `CHROMIUM` to the installed executable.
+Use sibling source checkouts, the locked debug builds of the products above and Manager, and the Messaging `acp-fixture` binary. Build Skillstore in its `rust` directory. Install Node.js with Playwright, Chromium, OpenSSL and Python 3. Provide a disposable, initialized version 4 Manager profile with a test PostgreSQL database, a separate empty PostgreSQL database for Forge through `FORGE_TEST_DATABASE_URL`, and a private scratch parent through `TEST_HOME`. Set `CHROMIUM` to the installed executable.
 
 Use a separate expected-input manifest supplied by the reviewer or by the prebuilt-artifact producer, not generated from the artifacts under test. The manifest is required before the profile is opened or any disposable services start:
 
@@ -80,6 +80,6 @@ The runner emits a content-free `lineup-input-observation` record with exact obs
 
 The fixture captures its optional LDAPS and Forge database inputs in the parent only, removes those environment values before invoking Git metadata checks, and delays opening the disposable profile and importing the browser module until the receipt preflight succeeds. The Python source tree receipt is not an installed wheel receipt.
 
-The default run signs in with a PostgreSQL-backed password and checks the team member's own logout. Add `--totp` to enroll an authenticator and check verification before the first product approval. Add `--owner-signout` to have the owner sign the member out from another browser context and verify revocation across all dashboards. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
+Add `--product-roles` to check the named role protocol on each selected product. The default run signs in with a PostgreSQL-backed password and checks the team member's own logout. Add `--totp` to enroll an authenticator and check verification before the first product approval. Add `--owner-signout` to have the owner sign the member out from another browser context and verify revocation across all dashboards. To repeat the browser run over LDAPS, use a new initialized test database with OpenLDAP configured and set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable `ivy` account. Use another empty Forge database for each run.
 
 The run creates test accounts and application grants and initializes Forge data. Discard both test databases afterwards. The browser uses a disposable certificate. Product backchannels validate it. The script tests local-login denial, mapped privileges, product logout and renewed consent, outages, global logout and Workboard loss of a required profile. For a smaller run, use `--board-only` or `--consoles=gateway,router,python,native` to select the additional dashboards. Run the [Manager API checks](team-access.md) separately against a fresh schema. Live Google and domain-controller checks require dedicated provider test accounts.

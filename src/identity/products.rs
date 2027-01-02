@@ -14,6 +14,10 @@ pub(super) struct Application {
     pub client_id: String,
     pub redirect_uri: String,
     secret_sha256: String,
+    #[serde(default)]
+    pub roles: std::collections::BTreeMap<String, bool>,
+    #[serde(default)]
+    pub workloads: bool,
 }
 
 impl Application {
@@ -21,7 +25,9 @@ impl Application {
         let Ok(url) = url::Url::parse(&self.redirect_uri) else {
             return false;
         };
-        super::name(&self.client_id)
+        self.roles.len() <= 64
+            && self.roles.keys().all(|k| super::name(k))
+            && super::name(&self.client_id)
             && crate::transport::valid_revision(&self.secret_sha256)
             && url.scheme() == "https"
             && url.host().is_some()
@@ -31,6 +37,12 @@ impl Application {
             && url.fragment().is_none()
             && url.as_str() == self.redirect_uri
             && self.redirect_uri.len() <= 1024
+    }
+    pub fn accepts_role(&self, role: Option<&str>) -> bool {
+        match role {
+            Some(key) => self.roles.contains_key(key),
+            None => self.roles.is_empty(),
+        }
     }
     pub fn scope(&self) -> String {
         format!("app:{}", self.client_id)
@@ -74,6 +86,7 @@ pub(crate) struct TokenRequest {
     client_id: String,
     client_secret: String,
     token: String,
+    role_protocol: Option<String>,
 }
 
 fn opaque() -> String {
@@ -89,14 +102,14 @@ fn unreserved(value: &str) -> bool {
 }
 
 impl Service {
-    fn application(&self, id: &str) -> Result<&Application> {
+    pub(super) fn application(&self, id: &str) -> Result<&Application> {
         self.cfg
             .applications
             .iter()
             .find(|a| a.client_id == id)
             .ok_or(Error::Denied)
     }
-    fn authenticate(&self, id: &str, secret: &str) -> Result<&Application> {
+    pub(super) fn authenticate(&self, id: &str, secret: &str) -> Result<&Application> {
         let app = self.application(id)?;
         let actual = format!("{:x}", Sha256::digest(secret.as_bytes()));
         if !(32..=512).contains(&secret.len())
@@ -108,7 +121,10 @@ impl Service {
     }
     pub fn application_origin(&self, g: &Binding) -> Option<String> {
         let app = self.application(g.scope.strip_prefix("app:")?).ok()?;
-        if g.role != Role::Member || g.policy != app.policy() {
+        if g.role != Role::Member
+            || g.policy != app.policy()
+            || !app.accepts_role(g.product_role.as_deref())
+        {
             return None;
         }
         Some(
@@ -128,6 +144,7 @@ impl Service {
         if g.scope != app.scope()
             || g.role != Role::Member
             || g.policy != app.policy()
+            || !app.accepts_role(g.product_role.as_deref())
             || request.response_type != "code"
             || request.redirect_uri != app.redirect_uri
             || request.code_challenge_method != "S256"
@@ -190,7 +207,7 @@ impl Service {
              AND s.digest=p.session_digest AND s.audience=$4 AND s.expires_at>clock_timestamp()
              AND a.id=s.account AND a.enabled AND a.revision=s.revision AND s.provider_tag=$7
              AND b.id=p.binding AND b.role='member' AND b.account=a.id
-             AND b.audience=$4 AND b.scope=$5 AND b.policy=$6
+             AND b.audience=$4 AND b.scope=$5 AND b.policy=$6 AND (b.valid_until IS NULL OR b.valid_until>clock_timestamp())
              RETURNING floor(extract(epoch FROM p.expires_at-clock_timestamp()))::int",
                 &[
                     &hash(&access),
@@ -220,13 +237,13 @@ impl Service {
         }
         let row = db
             .query_opt(
-                "SELECT a.id,b.team,extract(epoch FROM p.expires_at)::bigint
+                "SELECT a.id,b.team,extract(epoch FROM p.expires_at)::bigint,b.product_role
              FROM product_access p JOIN sessions s ON s.digest=p.session_digest
              JOIN accounts a ON a.id=s.account JOIN bindings b ON b.id=p.binding
              WHERE p.digest=$1 AND p.challenge IS NULL AND p.expires_at>clock_timestamp()
              AND s.audience=$2 AND s.expires_at>clock_timestamp() AND a.revision=s.revision
              AND a.enabled AND s.provider_tag=$5 AND b.account=a.id
-             AND b.audience=$2 AND b.scope=$3 AND b.policy=$4 AND b.role='member'",
+             AND b.audience=$2 AND b.scope=$3 AND b.policy=$4 AND b.role='member' AND (b.valid_until IS NULL OR b.valid_until>clock_timestamp())",
                 &[
                     &key,
                     &self.cfg.audience,
@@ -238,10 +255,23 @@ impl Service {
             .await?;
         self.finish_check(db);
         match row {
-            Some(r) => Ok(
-                json!({"active":true,"iss":self.cfg.audience,"aud":app.client_id,
-              "sub":r.try_get::<_,String>(0)?,"team":r.try_get::<_,String>(1)?,"exp":r.try_get::<_,i64>(2)?}),
-            ),
+            Some(r) => {
+                let mut claims = json!({"active":true,"iss":self.cfg.audience,"aud":app.client_id,
+                    "sub":r.try_get::<_,String>(0)?,"team":r.try_get::<_,String>(1)?,"exp":r.try_get::<_,i64>(2)?});
+                let role = r.try_get::<_, Option<String>>(3)?;
+                if !app.accepts_role(role.as_deref()) {
+                    return Ok(json!({"active":false}));
+                }
+                if let Some(role) = role {
+                    // Older clients ignore extra claims. A named role must never
+                    // be consumed as an unrestricted legacy account mapping.
+                    if input.role_protocol.as_deref() != Some("1") {
+                        return Ok(json!({"active":false}));
+                    }
+                    claims["product_role"] = json!(role);
+                }
+                Ok(claims)
+            }
             None => Ok(json!({"active":false})),
         }
     }

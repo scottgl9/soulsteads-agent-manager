@@ -29,11 +29,11 @@ soulsteads-agent-manager mfa-policy "$ROOT" --owner --role operator --applicatio
   --administrator "$ADMIN_ID" --purchase-approver "$APPROVER_ID"
 ```
 
-The host can remove all requirements with `soulsteads-agent-manager mfa-policy "$ROOT" --clear`. Protect the owner account file with your backups. It contains the policy and the revision used to invalidate previous sessions. The policy works with the existing version 3 team schema.
+The host can remove all requirements with `soulsteads-agent-manager mfa-policy "$ROOT" --clear`. Protect the owner account file with your backups. It contains the policy and the revision used to invalidate previous sessions. The policy works with the existing version 4 team schema.
 
 ## Before you begin
 
-- For an existing version 1 or 2 team database, [upgrade to version 3](federated-login.md#upgrade-an-earlier-team-database) before starting this build. A new team database uses version 3 automatically.
+- For an existing version 1, 2 or 3 team database, [upgrade to version 4](federated-login.md#upgrade-an-earlier-team-database) before starting this build. A new team database uses version 4 automatically.
 - For passkeys, use a stable DNS hostname with a [trusted HTTPS reverse proxy](service.md#private-https-reverse-proxy) and configure `SOULSTEADS_MANAGER_HTTPS_ORIGIN`. Use a recent browser with WebAuthn JSON support and a device that supports a PIN or biometrics. A passkey is tied to the Manager hostname. Enroll another method before changing it.
 - On a direct loopback connection, use an authenticator app. Keep the Manager host and phone clocks synchronized. If your account only has a passkey, use the configured HTTPS address to sign in.
 
@@ -95,8 +95,8 @@ node tests/factors.cjs target/debug/soulsteads-agent-manager "$TEST_PROFILE"
 
 Use `--policy` with the team test to check mandatory enrollment, revocation, recovery, role selection and last-method protection. To rerun with the same disposable schema, append `--initialized`. Set `TEAM_LDAP_UUID` and `TEAM_LDAP_PASSWORD` for the disposable OpenLDAP user `ivy` to check that a registered passkey still requires directory sign-in.
 
-For upgrade coverage, install the Node `pg` package in your test environment and supply two additional empty profiles. The test prepares the earlier schemas and verifies that grants survive and sessions expire.
+For upgrade coverage, install the Node `pg` package in your test environment and supply three additional empty profiles. The test prepares the earlier schemas and verifies that grants survive and sessions expire.
 
 ```bash
-node tests/factor-upgrade.cjs target/debug/soulsteads-agent-manager "$V1_PROFILE" "$V2_PROFILE"
+node tests/factor-upgrade.cjs target/debug/soulsteads-agent-manager "$V1_PROFILE" "$V2_PROFILE" "$V3_PROFILE"
 ```

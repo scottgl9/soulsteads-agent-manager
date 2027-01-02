@@ -47,6 +47,7 @@ pub(super) fn routes() -> Router<super::Server> {
         )
         .route("/auth/google/start", get(google_start))
         .route(crate::identity::google::CALLBACK, get(google_callback))
+        .route("/api/identity/workload", post(workload))
         .route("/api/identity/token", post(exchange))
         .route("/api/identity/introspect", post(introspect))
         .route("/api/identity/revoke", post(revoke))
@@ -90,6 +91,21 @@ async fn change(
     headers: HeaderMap,
     Json(change): Json<Change>,
 ) -> Result<Json<Value>, Code> {
+    if matches!(
+        change,
+        Change::MapGroup { .. }
+            | Change::UnmapGroup { .. }
+            | Change::RegisterWorkload { .. }
+            | Change::RevokeWorkload { .. }
+            | Change::SyncGroups
+            | Change::SetProductRole { .. }
+            | Change::Grant {
+                product_role: Some(_),
+                ..
+            }
+    ) {
+        super::recent_owner(&app, &headers)?;
+    }
     admin(&app, &headers)?
         .change(&app.fleet, change, "manager-owner")
         .await
@@ -97,6 +113,16 @@ async fn change(
         .map_err(Code::from)
 }
 // Backchannel endpoints never accept a browser session or a Manager key.
+async fn workload(
+    State(app): State<App>,
+    axum::Form(input): axum::Form<crate::identity::authorization::WorkloadRequest>,
+) -> Result<Json<Value>, Code> {
+    service(&app)?
+        .workload(input)
+        .await
+        .map(Json)
+        .map_err(Code::from)
+}
 async fn exchange(
     State(app): State<App>,
     axum::Form(input): axum::Form<Exchange>,
@@ -309,7 +335,11 @@ async fn handle(app: App, headers: HeaderMap, input: Request) -> Result<Value, C
             let assignments = principal
                 .bindings
                 .iter()
-                .map(|g| json!({"id":g.id,"scope":g.scope,"team":g.team,"role":g.role,"origin":service.application_origin(g)}))
+                .map(|g| {
+                    json!({"id":g.id,"scope":g.scope,"team":g.team,"role":g.role,
+                    "product_role":g.product_role,"from_group":g.directory_rule.is_some(),
+                    "role_mfa":g.role_mfa,"origin":service.application_origin(g)})
+                })
                 .collect::<Vec<_>>();
             return Ok(json!({"username":principal.username,"assignments":assignments}));
         }

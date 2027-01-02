@@ -176,7 +176,7 @@ async function productSignIn(browser, port) {
       if (!tokens.length) {
         await page.getByLabel("Username").fill(username);
         await page.getByLabel("Password").fill(password);
-        await page.getByRole("button", {name:"Sign in"}).click();
+        await page.getByRole("button", {name:"Sign in",exact:true}).click();
       }
       await page.getByRole("button", {name:"Continue to " + new URL(redirect_uri).origin}).click();
       await page.waitForURL(redirect_uri + "**");

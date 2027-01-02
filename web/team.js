@@ -39,8 +39,10 @@
     const {id: binding, scope, team, role} = assignment;
     const node = element("article", "", "card");
     const head = element("div", "", "row");
-    head.append(element("span", team, "kicker"), element("span", role, "badge"));
+    head.append(element("span", team, "kicker"), element("span", assignment.product_role || role, "badge"));
     const detail = element("div", "", "team-detail");
+    const source = assignment.from_group ? "Directory group" : "Direct assignment";
+    const summary = element("p", source + (assignment.role_mfa ? " · MFA required by role" : ""), "access-source");
     const status = element("p");
     status.setAttribute("role", "status");
     const buttons = element("div", "", "row");
@@ -101,7 +103,8 @@
     if (role === "member") {
       const origin = assignment.origin;
       if (origin && parameters.get("client_id") === scope.slice(4)) {
-        detail.append(element("p", "Share your account ID and team with " + origin + "."));
+        const fields = assignment.product_role ? "account ID, team and role (" + assignment.product_role + ")" : "account ID and team";
+        detail.append(element("p", "Share your " + fields + " with " + origin + "."));
         button("Continue to " + origin, async () => {
           const request = Object.fromEntries(parameters);
           const { redirect } = await send({ op: "authorize", binding, request });
@@ -112,7 +115,7 @@
         detail.append(element("p", origin ? "Start sign-in from " + origin + "." : "Ask the owner to review this application."));
       }
     } else controls();
-    node.append(head, element("h2", scope), detail, buttons, status);
+    node.append(head, element("h2", scope), summary, detail, buttons, status);
     return node;
   }
   async function refresh() {
